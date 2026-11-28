@@ -14,6 +14,11 @@ final class Torch: ObservableObject {
     @Published private(set) var level: Float = UserDefaults.standard.object(forKey: "torchLevel") as? Float ?? 0.6
     /// Shown while the brightness is being set, then tucked away.
     @Published private(set) var dialShown = false
+    /// Phil, 2026-11-28: placed scans drift in low light unless the torch is on. When that happens the torch button
+    /// glows, pulsing slowly for a moment, with a short hint pointing at it and a buzz.
+    @Published private(set) var hinting = false
+    private var hintTask: Task<Void, Never>?
+    private var lastHint: Date?
     private var hideTask: Task<Void, Never>?
 
     private init() {
@@ -43,6 +48,7 @@ final class Torch: ObservableObject {
     var savedLevel: Float? { on ? level : nil }
 
     func toggle() {
+        endHint()
         set(on: !on)
         if on { showDial() }
     }
@@ -87,6 +93,26 @@ final class Torch: ObservableObject {
         }
     }
 
+    /// Points at the torch for a few seconds (not again for a minute and a half, and never while it is on).
+    func hint() {
+        guard available, !on, !hinting, TorchHintRule.mayHint(last: lastHint, now: Date()) else { return }
+        lastHint = Date()
+        Diagnostics.log("Torch hint: low light while models are placed")
+        Haptics.warning()
+        hinting = true
+        hintTask?.cancel()
+        hintTask = Task {
+            try? await Task.sleep(for: .seconds(TorchHintRule.shownFor))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.4)) { hinting = false }
+        }
+    }
+
+    private func endHint() {
+        hintTask?.cancel()
+        hinting = false
+    }
+
     /// Off when leaving the camera, without forgetting the level.
     func switchOff() {
         guard on else { return }
@@ -101,11 +127,33 @@ struct TorchButton: View {
     /// Shown only while the torch is lit (Reset keeps the switch itself in the ••• menu).
     var onlyWhenOn = false
 
+    @State private var pulse = false
+
     var body: some View {
         if torch.available, torch.on || !onlyWhenOn {
             Image(systemName: torch.on ? "flashlight.on.fill" : "flashlight.off.fill")
                 .font(Theme.title3)
-                .foregroundStyle(torch.on ? Theme.accent : Color.white)
+                .foregroundStyle(torch.on || torch.hinting ? Theme.accent : Color.white)
+                // The hint: a slow glow, breathing about once a second and a half.
+                .shadow(color: Theme.accent.opacity(torch.hinting ? (pulse ? 0.95 : 0.25) : 0), radius: torch.hinting ? (pulse ? 12 : 4) : 0)
+                .scaleEffect(torch.hinting && pulse ? 1.22 : 1)
+                .animation(torch.hinting ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : .easeOut(duration: 0.3), value: pulse)
+                .onChange(of: torch.hinting) { _, now in pulse = now }
+                .overlay(alignment: .top) {
+                    if torch.hinting {
+                        VStack(spacing: 1) {
+                            Image(systemName: "arrow.up")
+                            Text("Low light: torch")
+                        }
+                        .font(Theme.footnote.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.7), radius: 3)
+                        .fixedSize()
+                        .offset(y: 34)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                    }
+                }
                 .frame(minWidth: 28, minHeight: 28)
                 .contentShape(Rectangle())
                 .onTapGesture { TapGate.run("Torch") { tap() } }
@@ -183,5 +231,23 @@ struct TorchDial: View {
                 }
             }
         }
+    }
+}
+
+/// When the torch hint may show: low light (ARKit's light reading under 250, about a quarter of a lit room) with
+/// models placed and the picture tracking badly, or very dark, for a couple of seconds.
+enum TorchHintRule {
+    static let shownFor: Double = 4
+    static let again: TimeInterval = 90
+    static let holdFor: TimeInterval = 2
+
+    static func mayHint(last: Date?, now: Date) -> Bool {
+        guard let last else { return true }
+        return now.timeIntervalSince(last) >= again
+    }
+
+    /// One look at the camera: is this a moment when placed models drift for want of light?
+    static func lowLight(ambient: Double, trackingLimited: Bool) -> Bool {
+        ambient < 120 || (ambient < 250 && trackingLimited)
     }
 }

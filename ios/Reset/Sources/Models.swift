@@ -375,6 +375,37 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         self.session = session
         self.root = root
         self.folder = folder
+        super.init()
+        lightTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchLight() }
+        }
+    }
+
+    deinit { lightTimer?.invalidate() }
+
+    // Phil, 2026-11-28: placed scans drift in low light and near darkness unless the torch is on.
+    private var lightTimer: Timer?
+    private var lowLightSince: Date?
+
+    /// With models placed and the torch off, low light held for two seconds points at the torch (Torch.hint).
+    private func watchLight() {
+        guard !models.isEmpty, !Torch.shared.on, let frame = session.currentFrame, let estimate = frame.lightEstimate else {
+            lowLightSince = nil
+            return
+        }
+        var limited = false
+        if case .limited = frame.camera.trackingState { limited = true }
+        guard TorchHintRule.lowLight(ambient: Double(estimate.ambientIntensity), trackingLimited: limited) else {
+            lowLightSince = nil
+            return
+        }
+        let now = Date()
+        guard let since = lowLightSince else { lowLightSince = now; return }
+        if now.timeIntervalSince(since) >= TorchHintRule.holdFor {
+            Diagnostics.log(String(format: "Low light: %.0f, tracking %@", estimate.ambientIntensity, limited ? "limited" : "normal"))
+            Torch.shared.hint()
+            lowLightSince = nil
+        }
     }
 
     /// Copies the USDZ files in and places them side by side where the camera is pointing.
