@@ -2078,8 +2078,11 @@ struct CaptureStage: View {
         CameraLayout(evenRow: true) {
             // Phil, 2026-11-10: nothing clipped. The full row when it fits, then tighter, then LiDAR as its lit icon only.
             ViewThatFits(in: .horizontal) {
-                topBar(lidarWord: true, spacing: 10)
-                topBar(lidarWord: true, spacing: 6)
+                // Phil, 2026-11-28: the row was cramped and the torch got pressed by mistake: wider gaps first.
+                topBar(lidarWord: true, spacing: 16)
+                topBar(lidarWord: true, spacing: 12)
+                topBar(lidarWord: false, spacing: 12)
+                topBar(lidarWord: false, spacing: 10, nextWord: false)
                 topBar(lidarWord: false, spacing: 6)
                 // Phil's 1275 screenshot (Tk 66, upright): still too wide, Help ran off the edge and pushed
                 // everything below it sideways. The slate without the word "Next" is the last resort.

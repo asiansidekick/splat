@@ -174,15 +174,27 @@ final class WindowTapCatcher: NSObject, UIGestureRecognizerDelegate {
         guard let window, window.rootViewController?.presentedViewController == nil, !ScreenshotMode.shared.viewing else { return }
         if holding || Date().timeIntervalSince(holdEnded) < 0.3 { return }
         let point = gesture.location(in: window)
-        for (name, target) in targets where target.frame.insetBy(dx: -6, dy: -6).contains(point) {
+        // Only the control nearest the finger answers. Phil, 2026-11-28: in the crowded top row one tap between
+        // LiDAR and Torch ran both (each frame is caught 6 points wider than it is), so the torch came on by itself.
+        let watched = targets.compactMap { name, target in Self.reach(target.frame, point).map { (name, $0, true) } }
+        let shared = Self.shared.compactMap { name, target in Self.reach(target.frame, point).map { (name, $0, false) } }
+        guard let (name, _, isWatched) = (watched + shared).min(by: { $0.1 < $1.1 }) else { return }
+        if isWatched, let target = targets[name] {
             let top = window.hitTest(point, with: nil).map { String(describing: type(of: $0)) } ?? "nothing"
             Diagnostics.log("Tap on \(name) (\(Screen.orientation.isLandscape ? "landscape" : "portrait")), top view \(top)")
             target.action?()
-        }
-        for (name, target) in Self.shared where target.frame.insetBy(dx: -6, dy: -6).contains(point) {
+        } else if let target = Self.shared[name] {
             Diagnostics.log("Tap on \(name) (\(Screen.orientation.isLandscape ? "landscape" : "portrait"))")
             TapGate.run(name, target.tap)
         }
+    }
+
+    /// How far the point is outside the frame (0 inside), or nil when it is more than 6 points out.
+    nonisolated static func reach(_ frame: CGRect, _ point: CGPoint) -> CGFloat? {
+        let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
+        let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
+        let d = (dx * dx + dy * dy).squareRoot()
+        return frame.insetBy(dx: -6, dy: -6).contains(point) ? d : nil
     }
 
     @MainActor @objc private func held(_ gesture: UILongPressGestureRecognizer) {
@@ -197,11 +209,10 @@ final class WindowTapCatcher: NSObject, UIGestureRecognizerDelegate {
         guard let window, window.rootViewController?.presentedViewController == nil,
               !ScreenshotMode.shared.viewing else { return }
         let point = gesture.location(in: window)
-        for (name, target) in Self.shared where target.frame.insetBy(dx: -6, dy: -6).contains(point) {
-            guard let hold = target.hold else { continue }
-            Diagnostics.log("Hold on \(name) (\(Screen.orientation.isLandscape ? "landscape" : "portrait"))")
-            TapGate.run("hold " + name, hold)
-        }
+        let near = Self.shared.compactMap { name, target in Self.reach(target.frame, point).map { (name, $0) } }
+        guard let (name, _) = near.min(by: { $0.1 < $1.1 }), let hold = Self.shared[name]?.hold else { return }
+        Diagnostics.log("Hold on \(name) (\(Screen.orientation.isLandscape ? "landscape" : "portrait"))")
+        TapGate.run("hold " + name, hold)
     }
 }
 
