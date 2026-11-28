@@ -792,5 +792,22 @@ do {
           && FileManager.default.contentsEqual(atPath: source.path, andPath: copied.path), "cut-out pictures: a picture without a cut-out is copied as it is")
 }
 
+// Placing (PlacementMath): new models stand low in the view, on a surface below the phone or about where the floor is.
+do {
+    let eye = SIMD3<Float>(0, 1.5, 0), ahead = SIMD3<Float>(0, -0.3, -1)
+    let floor = SIMD3<Float>(0, 0, -2)
+    check(PlacementMath.spot(camera: eye, forward: ahead, surface: floor) == floor, "placing: on the floor found below the middle of the picture")
+    let none = PlacementMath.spot(camera: eye, forward: ahead, surface: nil)
+    check(abs(none.y - 0.2) < 0.001 && abs(none.z + 1.5) < 0.001 && abs(none.x) < 0.001, "placing: nothing found, 1.5 m ahead and 1.3 m below the phone (\(none))")
+    let level = PlacementMath.spot(camera: eye, forward: SIMD3(0, 0, -1), surface: SIMD3(0, 1.45, -2))
+    check(level.y < 0.5, "placing: a surface at eye height isn't used, the model goes low (\(level.y))")
+    let far = PlacementMath.spot(camera: eye, forward: ahead, surface: SIMD3(0, 0, -9))
+    check(abs(far.z + 1.5) < 0.001 && abs(far.y) < 0.001, "placing: a floor far away gives the height, the model stays 1.5 m ahead (\(far))")
+    let table = SIMD3<Float>(0.1, 0.9, -0.3)
+    check(PlacementMath.spot(camera: eye, forward: SIMD3(0, -1, -0.2), surface: table) == table, "placing: a table close below the phone is used")
+    let down = PlacementMath.spot(camera: eye, forward: SIMD3(0, -1, 0), surface: nil)
+    check(down.y < eye.y && abs(simd_length(SIMD2(down.x, down.z)) - 1.5) < 0.001, "placing: looking straight down still places ahead and below")
+}
+
 print(failures == 0 ? "All crop tests passed" : "\(failures) crop test(s) failed")
 exit(failures == 0 ? 0 : 1)

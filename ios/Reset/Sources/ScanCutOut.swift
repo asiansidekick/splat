@@ -94,7 +94,7 @@ enum ScanCutOut {
         return Prepared(images: out, found: found)
     }
 
-    /// Vision's foreground for one picture: the thing in the middle, grown by a fortieth of the picture's width.
+    /// Vision's foreground for one picture: the thing in the middle, grown by a twelfth of the picture's width.
     static func mask(_ url: URL) -> Mask? {
         let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1024] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -111,6 +111,8 @@ enum ScanCutOut {
         for y in 0..<h { for x in 0..<w { labels[y * w + x] = base[y * row + x] } }
         guard let label = ScanPictureMath.middleLabel(labels, width: w, height: h) else { return nil }
         let keep = labels.map { $0 == label }
-        return Mask(keep: ScanPictureMath.grow(keep, width: w, height: h, radius: max(2, w / 40)), width: w, height: h)
+        // Grown by a twelfth of the width (1430 grew a fortieth): the floor round the object stays in the picture, which
+        // the builder needs to place the pictures (Phil's 1430 scan: only 63 of 99 placed with the narrow cut-out).
+        return Mask(keep: ScanPictureMath.grow(keep, width: w, height: h, radius: max(2, w / 12)), width: w, height: h)
     }
 }
