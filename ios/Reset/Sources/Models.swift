@@ -375,6 +375,37 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         self.session = session
         self.root = root
         self.folder = folder
+        super.init()
+        lightTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchLight() }
+        }
+    }
+
+    deinit { lightTimer?.invalidate() }
+
+    // Phil, 2026-11-28: placed scans drift in low light and near darkness unless the torch is on.
+    private var lightTimer: Timer?
+    private var lowLightSince: Date?
+
+    /// With models placed and the torch off, low light held for two seconds points at the torch (Torch.hint).
+    private func watchLight() {
+        guard !models.isEmpty, !Torch.shared.on, let frame = session.currentFrame, let estimate = frame.lightEstimate else {
+            lowLightSince = nil
+            return
+        }
+        var limited = false
+        if case .limited = frame.camera.trackingState { limited = true }
+        guard TorchHintRule.lowLight(ambient: Double(estimate.ambientIntensity), trackingLimited: limited) else {
+            lowLightSince = nil
+            return
+        }
+        let now = Date()
+        guard let since = lowLightSince else { lowLightSince = now; return }
+        if now.timeIntervalSince(since) >= TorchHintRule.holdFor {
+            Diagnostics.log(String(format: "Low light: %.0f, tracking %@", estimate.ambientIntensity, limited ? "limited" : "normal"))
+            Torch.shared.hint()
+            lowLightSince = nil
+        }
     }
 
     /// Copies the USDZ files in and places them side by side where the camera is pointing.
@@ -421,7 +452,12 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             let offset = (Float(index) - Float(sources.count - 1) / 2) * 0.4
             var transform = base
             transform.columns.3 += SIMD4(right * offset, 0)
-            if let id = add(source, at: transform, keep: keep) { added = id } else { failed.append(source.lastPathComponent) }
+            if let id = add(source, at: transform, keep: keep) {
+                added = id
+                standOnSpot(id)
+            } else {
+                failed.append(source.lastPathComponent)
+            }
         }
         if !failed.isEmpty { modelError = "Could not open \(failed.joined(separator: ", ")) as a 3D model." }
         if let added { selectedModel = added }
@@ -1595,7 +1631,10 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         guard distance > 0.1 else { return }
         stopCarrying()
         cutoutJob = .move
-        pinLine = PinLine(id: id, origin: eye, direction: away / distance, distance: distance, scale: node.simdScale, scales: cutoutPackages[id] != nil)
+        // Phil, 2026-11-28: a pinned scan seemed to grow as it was dragged back (it came nearer along the first line of
+        // sight, so it looked bigger from there). Every model now keeps the size it looked from where it was set, like
+        // the cut-outs always did: where it really is also tells its real size (a scan the builder couldn't size, too).
+        pinLine = PinLine(id: id, origin: eye, direction: away / distance, distance: distance, scale: node.simdScale, scales: true)
         pinStep = .stepAside
         Haptics.tap()
         pinTimer?.invalidate()
@@ -1657,7 +1696,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             pinned.insert(line.id)
             pinStep = .done
             Haptics.success()
-            Diagnostics.log(String(format: "Pin: distance %.2f m became %.2f m", line.distance, now))
+            Diagnostics.log(String(format: "Pin: distance %.2f m became %.2f m, size ×%.2f", line.distance, now, node.simdScale.x / max(line.scale.x, 0.0001)))
             // "Pinned" shows for a moment, then the tools are as before.
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1.5))
@@ -2733,16 +2772,30 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
     }
 
     /// On the surface in the middle of the screen, or a metre ahead if there is none.
+    /// Where a new model stands. Phil, 2026-11-28: scans came in too high (at eye height a metre ahead when no surface
+    /// was found in the middle of the picture), while the crew hold the phone looking down at it. Now the floor or
+    /// table a little below the middle of the picture is looked for, and without one the model stands about where the
+    /// floor is, a metre and a half ahead (PlacementMath).
     private func placementTransform(_ frame: ARFrame) -> simd_float4x4 {
         var transform = matrix_identity_float4x4
-        let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: 0.5), allowing: .estimatedPlane, alignment: .any)
-        if let hit = session.raycast(query).first {
-            transform.columns.3 = hit.worldTransform.columns.3
-        } else {
-            let camera = frame.camera.transform
-            transform.columns.3 = SIMD4(camera.columns.3.xyz - camera.columns.2.xyz, 1)
-        }
+        let camera = frame.camera.transform
+        let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: PlacementMath.lookPoint), allowing: .estimatedPlane, alignment: .horizontal)
+        let hit = session.raycast(query).first.map { $0.worldTransform.columns.3.xyz }
+        let spot = PlacementMath.spot(camera: camera.columns.3.xyz, forward: -camera.columns.2.xyz, surface: hit)
+        transform.columns.3 = SIMD4(spot, 1)
+        Diagnostics.log(String(format: "Placing: %@, %.2f m ahead, %.2f m below the phone",
+                               hit.map { PlacementMath.accepts(camera: camera.columns.3.xyz, surface: $0) ? "on the surface found" : "surface found too far or too high, on the floor's likely height" } ?? "no surface found, on the floor's likely height",
+                               simd_length(SIMD2(spot.x - camera.columns.3.x, spot.z - camera.columns.3.z)), camera.columns.3.y - spot.y))
         return transform
+    }
+
+    /// A newly placed model's bottom on the spot it was placed at (its own origin can be anywhere: a scan the builder
+    /// couldn't size, Phil's 1430 scan, had its origin well below the model, which then floated in the air).
+    private func standOnSpot(_ id: UUID) {
+        guard let node = modelNodes[id], let low = boxes[id]?.low.y, abs(low) > 0.001,
+              let index = models.firstIndex(where: { $0.id == id }) else { return }
+        node.simdWorldPosition.y -= low * node.simdScale.y
+        models[index].transform = flatten(node.simdTransform)
     }
 }
 

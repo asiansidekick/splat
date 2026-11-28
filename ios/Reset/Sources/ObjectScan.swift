@@ -596,17 +596,25 @@ final class ScanModel: ObservableObject {
                     do {
                         if try await self?.runBuilder(input: cutOuts.images, config: config, folder: folder, out: out, crop: nil) == true,
                            FileManager.default.fileExists(atPath: out.path) {
-                            try? FileManager.default.removeItem(at: cutCheckpoint)
-                            self?.built(folder, cropped: false)
-                            return
+                            // Phil's 1430 scan: with the room painted out the builder placed only 63 of 99 pictures
+                            // and the model came out the wrong size. Then the whole pictures are built instead.
+                            if self?.fitSaved == true {
+                                try? FileManager.default.removeItem(at: cutCheckpoint)
+                                self?.built(folder, cropped: false)
+                                return
+                            }
+                            ScanLog.add("Cut-outs: too few pictures lined up, building from the whole pictures")
+                        } else {
+                            ScanLog.add("Cut-outs: the build gave no model, building from the whole pictures")
                         }
-                        ScanLog.add("Cut-outs: the build gave no model, building from the whole pictures")
                     } catch {
                         ScanLog.add("Cut-outs: the build failed (\(error)), building from the whole pictures")
                     }
                     try? FileManager.default.removeItem(at: ScanCutOut.marker(folder))
                     try? FileManager.default.removeItem(at: cutCheckpoint)
                     try? FileManager.default.removeItem(at: out)
+                    try? FileManager.default.removeItem(at: folder.fitFile)
+                    try? FileManager.default.removeItem(at: ScanCutOut.images(folder))
                     guard !Task.isCancelled else { return }
                     self?.phase = .building(0)
                 }
@@ -625,8 +633,12 @@ final class ScanModel: ObservableObject {
         }
     }
 
+    /// The last build lined up with Reset's own camera places (with three quarters of the pictures or more).
+    private var fitSaved = false
+
     /// One run of Apple's builder on a folder of pictures. True when it finished, false when it was cancelled.
     private func runBuilder(input: URL, config: PhotogrammetrySession.Configuration, folder: ScanFolder, out: URL, crop: CropBox?) async throws -> Bool {
+        fitSaved = false
         let session = try PhotogrammetrySession(input: input, configuration: config)
         if let crop {
             let geometry = PhotogrammetrySession.Request.Geometry(bounds: BoundingBox(min: crop.min, max: crop.max))
@@ -646,7 +658,7 @@ final class ScanModel: ObservableObject {
                     ScanLog.add("Session bounds: \(b.min) to \(b.max)")
                     folder.saveSessionBounds(CropBox(min: b.min, max: b.max))
                 } else if case .poses(let poses) = result {
-                    Self.saveFit(poses, folder: folder)
+                    fitSaved = Self.saveFit(poses, folder: folder)
                 } else {
                     ScanLog.add("Model saved: \(out.lastPathComponent)")
                 }
@@ -773,8 +785,10 @@ final class ScanModel: ObservableObject {
     /// Where the builder thinks each picture was taken, against where ARKit knows it was: the model's real size and
     /// which way is up come from fitting one to the other.
     /// `names`: sample number to picture file name, for builds fed picture by picture (no file names come back).
-    private static func saveFit(_ poses: PhotogrammetrySession.Poses, folder: ScanFolder, names: [Int: String] = [:]) {
-        guard let cameras = folder.cameras else { return }
+    /// True when a fit was written: the builder placed most pictures and they line up with Reset's own.
+    @discardableResult
+    private static func saveFit(_ poses: PhotogrammetrySession.Poses, folder: ScanFolder, names: [Int: String] = [:]) -> Bool {
+        guard let cameras = folder.cameras else { return false }
         var from: [SIMD3<Float>] = []
         var to: [SIMD3<Float>] = []
         for (sample, pose) in poses.posesBySample {
@@ -801,7 +815,7 @@ final class ScanModel: ObservableObject {
         }
         guard let fit = fitted else {
             ScanLog.add("Poses: \(poses.posesBySample.count) from the builder, \(from.count) matched, no fit")
-            return
+            return false
         }
         ScanLog.add(String(format: "Poses: %d matched of %d pictures, scale %.3f, error %.3f m", from.count, cameras.count, fit.scale, fit.error))
         // A fit that leaves the cameras more than a hand's width out is not to be trusted.
@@ -817,9 +831,10 @@ final class ScanModel: ObservableObject {
         let allowed = max(0.15, 0.18 * reach)
         guard fit.error < allowed, let data = try? JSONEncoder().encode(fit) else {
             ScanLog.add(String(format: "Poses: fit not used (error %.3f m, %.3f allowed)", fit.error, allowed))
-            return
+            return false
         }
         try? data.write(to: folder.fitFile)
+        return from.count * 4 >= cameras.count * 3
     }
 
     /// Crop screen: keep the whole area as it is.
