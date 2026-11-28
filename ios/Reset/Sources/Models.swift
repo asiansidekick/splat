@@ -1631,7 +1631,10 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         guard distance > 0.1 else { return }
         stopCarrying()
         cutoutJob = .move
-        pinLine = PinLine(id: id, origin: eye, direction: away / distance, distance: distance, scale: node.simdScale, scales: cutoutPackages[id] != nil)
+        // Phil, 2026-11-28: a pinned scan seemed to grow as it was dragged back (it came nearer along the first line of
+        // sight, so it looked bigger from there). Every model now keeps the size it looked from where it was set, like
+        // the cut-outs always did: where it really is also tells its real size (a scan the builder couldn't size, too).
+        pinLine = PinLine(id: id, origin: eye, direction: away / distance, distance: distance, scale: node.simdScale, scales: true)
         pinStep = .stepAside
         Haptics.tap()
         pinTimer?.invalidate()
@@ -1693,7 +1696,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             pinned.insert(line.id)
             pinStep = .done
             Haptics.success()
-            Diagnostics.log(String(format: "Pin: distance %.2f m became %.2f m", line.distance, now))
+            Diagnostics.log(String(format: "Pin: distance %.2f m became %.2f m, size ×%.2f", line.distance, now, node.simdScale.x / max(line.scale.x, 0.0001)))
             // "Pinned" shows for a moment, then the tools are as before.
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1.5))
