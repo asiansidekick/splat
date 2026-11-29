@@ -417,7 +417,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         var right = frame.camera.transform.columns.0.xyz
         right.y = 0
         right = simd_length(right) > 0.01 ? simd_normalize(right) : SIMD3(1, 0, 0)
-        add(from: sources, at: placementTransform(frame), right: right, keep: keep)
+        add(from: sources, at: placementTransform(frame), right: right, keep: keep, fit: true)
     }
 
     /// Adds models facing the camera (the examples): at `base` when given (Review), else where the camera points.
@@ -434,12 +434,13 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         let facing = Cutout.frontFacing(camera: frame.camera.transform.columns.3.xyz, position: transform.columns.3.xyz)
         transform.columns.0 = facing.columns.0
         transform.columns.2 = facing.columns.2
-        add(from: sources, at: transform, right: facing.columns.0.xyz)
+        add(from: sources, at: transform, right: facing.columns.0.xyz, fit: true)
     }
 
     /// Places the models side by side from `base`, spread along `right` (also used with a saved frame, with no live camera).
     /// `keep` is for files the crew picked themselves: a copy goes into the gallery (ModelLibrary).
-    func add(from sources: [URL], at base: simd_float4x4, right: SIMD3<Float>, keep: Bool = false) {
+    /// `fit`: placed from the live camera just now (placementTransform), so a big model is pushed back to be seen whole.
+    func add(from sources: [URL], at base: simd_float4x4, right: SIMD3<Float>, keep: Bool = false, fit: Bool = false) {
         var added: UUID?
         var failed: [String] = []
         let sources = ModelImport.gather(sources)
@@ -455,6 +456,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             if let id = add(source, at: transform, keep: keep) {
                 added = id
                 standOnSpot(id)
+                if fit { fitAfterLoading(id) }
             } else {
                 failed.append(source.lastPathComponent)
             }
@@ -570,9 +572,11 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         guard let id = selectedModel ?? models.last?.id, let node = modelNodes[id] else { return }
         node.simdScale = SIMD3(repeating: 1)
         var spot: SIMD3<Float>
+        var live = false
         if let frame = session.currentFrame {
             spot = placementTransform(frame).columns.3.xyz
             spot.y -= boxes[id]?.low.y ?? 0
+            live = true
         } else if let eye = self.eye {
             // Over a saved frame: two metres ahead of its camera, at the height the model already stands.
             var forward = -eye.columns.2.xyz
@@ -585,6 +589,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             return
         }
         node.simdWorldPosition = spot
+        if live { fitAfterLoading(id) }
         cancelPin()
         pinned.remove(id)
         selectedModel = id
@@ -2608,6 +2613,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             return false
         }
         models.append(model)
+        if base == nil { fitAfterLoading(id) }
         selectedModel = id
         Diagnostics.log("Cut-out added: \(package.views.count) views, \(package.height) m")
         return true
@@ -2771,22 +2777,102 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         node.addChildNode(ModelDimensions.make(low: box.low, high: box.high, scale: node.simdScale.x))
     }
 
-    /// On the surface in the middle of the screen, or a metre ahead if there is none.
-    /// Where a new model stands. Phil, 2026-11-28: scans came in too high (at eye height a metre ahead when no surface
-    /// was found in the middle of the picture), while the crew hold the phone looking down at it. Now the floor or
-    /// table a little below the middle of the picture is looked for, and without one the model stands about where the
-    /// floor is, a metre and a half ahead (PlacementMath).
+    /// Where a new model stands (PlacementMath). Phil, 2026-11-28: scans came in too high. Phil, 2026-11-29: "Models
+    /// keep loading above me and too close, place them on the floor". The surface searched for in 1431 was any surface
+    /// a quarter of a metre below the phone (a table, or a wrong guess from the camera picture), and the screen point
+    /// was given in the camera picture's own sideways coordinates, so in portrait it looked beside the middle instead
+    /// of below it. Now: the floor only (a surface 0.9 to 2.3 m below the phone, the lowest found, remembered for the
+    /// session), else 1.4 m below the phone; where the line a little below the middle of the screen meets it, 1.8 to
+    /// 4 m away. `fitAfterLoading` then pushes a big model back until all of it shows.
     private func placementTransform(_ frame: ARFrame) -> simd_float4x4 {
-        var transform = matrix_identity_float4x4
         let camera = frame.camera.transform
-        let query = frame.raycastQuery(from: CGPoint(x: 0.5, y: PlacementMath.lookPoint), allowing: .estimatedPlane, alignment: .horizontal)
-        let hit = session.raycast(query).first.map { $0.worldTransform.columns.3.xyz }
-        let spot = PlacementMath.spot(camera: camera.columns.3.xyz, forward: -camera.columns.2.xyz, surface: hit)
+        let eye = camera.columns.3.xyz
+        let size = viewportSize
+        let toImage = frame.displayTransform(for: Screen.orientation, viewportSize: size).inverted()
+        func imagePoint(_ y: Double) -> CGPoint { CGPoint(x: 0.5, y: y).applying(toImage) }
+        // Surfaces that may be the floor, most trusted first: planes ARKit calls floor, other level planes it found,
+        // the surfaces under three points down the middle of the screen, the floor remembered from an earlier model.
+        var classified: [Float] = [], planes: [Float] = [], hits: [Float] = []
+        for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .horizontal {
+            let y = (plane.transform * SIMD4(plane.center, 1)).y
+            if case .floor = plane.classification { classified.append(y) } else { planes.append(y) }
+        }
+        for y in [PlacementMath.lookPoint, 0.8, 0.92] {
+            let query = frame.raycastQuery(from: imagePoint(y), allowing: .estimatedPlane, alignment: .horizontal)
+            if let hit = session.raycast(query).first { hits.append(hit.worldTransform.columns.3.y) }
+        }
+        var floor = PlacementMath.floorHeight(camera: eye, found: [])
+        var source = "not found (taken 1.4 m down)"
+        let tiers: [(found: [Float], name: String)] = [(classified, "ARKit floor"), (planes, "level plane"),
+                                                       (hits, "surface below the middle"), (knownFloor.map { [$0] } ?? [], "remembered")]
+        for (tier, name) in tiers {
+            let tried = PlacementMath.floorHeight(camera: eye, found: tier)
+            if tried.found { floor = tried; source = name; break }
+        }
+        if floor.found { knownFloor = floor.y }
+        // The line of sight through the look point, from the camera picture's lens.
+        let n = imagePoint(PlacementMath.lookPoint)
+        let k = frame.camera.intrinsics
+        let resolution = frame.camera.imageResolution
+        let local = SIMD3(Float((n.x * resolution.width - CGFloat(k[2][0])) / CGFloat(k[0][0])),
+                          -Float((n.y * resolution.height - CGFloat(k[2][1])) / CGFloat(k[1][1])), -1)
+        let look = simd_normalize((camera * SIMD4(local, 0)).xyz)
+        // Which way the phone faces on the floor plan when it looks straight down: the top of the screen.
+        let top = (camera * SIMD4(Self.screenUp(Screen.orientation), 0)).xyz
+        let spot = PlacementMath.spot(camera: eye, look: look, ahead: top, floorY: floor.y)
+        let long = Float(max(resolution.width, resolution.height)) / 2 / k[0][0]
+        let short = Float(min(resolution.width, resolution.height)) / 2 / k[1][1]
+        let view = PlacementMath.visibleTangents(long: long, short: short, aspect: Float(size.width / max(size.height, 1)))
+        lastPlacement = (eye, view.wide, view.high, floor.y)
+        Diagnostics.log(String(format: "Placing: floor %@, %.2f m below the phone, %.2f m ahead (planes %d, surfaces %d)",
+                               source, eye.y - floor.y,
+                               simd_length(SIMD2(spot.x - eye.x, spot.z - eye.z)), classified.count + planes.count, hits.count))
+        var transform = matrix_identity_float4x4
         transform.columns.3 = SIMD4(spot, 1)
-        Diagnostics.log(String(format: "Placing: %@, %.2f m ahead, %.2f m below the phone",
-                               hit.map { PlacementMath.accepts(camera: camera.columns.3.xyz, surface: $0) ? "on the surface found" : "surface found too far or too high, on the floor's likely height" } ?? "no surface found, on the floor's likely height",
-                               simd_length(SIMD2(spot.x - camera.columns.3.x, spot.z - camera.columns.3.z)), camera.columns.3.y - spot.y))
         return transform
+    }
+
+    /// The floor found for an earlier model this session (world height), and the view the last model was placed from.
+    private var knownFloor: Float?
+    private var lastPlacement: (camera: SIMD3<Float>, wide: Float, high: Float, floorY: Float)?
+
+    /// The camera view's size, or the screen's while the view isn't known.
+    private var viewportSize: CGSize {
+        if let size = cameraView?.bounds.size, size.width > 0, size.height > 0 { return size }
+        return UIScreen.main.bounds.size
+    }
+
+    /// The top of the screen in ARKit's camera coordinates (x along the camera picture's long side).
+    private static func screenUp(_ orientation: UIInterfaceOrientation) -> SIMD3<Float> {
+        switch orientation {
+        case .landscapeRight: return SIMD3(0, 1, 0)
+        case .landscapeLeft: return SIMD3(0, -1, 0)
+        case .portraitUpsideDown: return SIMD3(1, 0, 0)
+        default: return SIMD3(-1, 0, 0)  // ARKit: x runs along the phone from the top towards the bottom in portrait
+        }
+    }
+
+    /// A model just placed from the live camera, too big to be seen whole where it landed, is pushed straight back
+    /// until it is (at most 7 m). Its size is only known once it has loaded.
+    private func fitAfterLoading(_ id: UUID) {
+        guard let last = lastPlacement, let node = modelNodes[id], let index = models.firstIndex(where: { $0.id == id }) else { return }
+        let height: Float, width: Float
+        if let state = cutouts[id] {
+            height = state.height * node.simdScale.y
+            width = state.height * (state.aspects.max() ?? 1) * node.simdScale.x
+        } else if let box = boxes[id] {
+            let scale = node.simdScale
+            height = (box.high.y - box.low.y) * scale.y
+            width = max((box.high.x - box.low.x) * scale.x, (box.high.z - box.low.z) * scale.z)
+        } else { return }
+        guard height > 0, width > 0 else { return }
+        let needed = PlacementMath.fitDistance(height: height, width: width, eye: last.camera.y - last.floorY, wide: last.wide, high: last.high)
+        let now = node.simdWorldPosition
+        let moved = PlacementMath.pushedBack(now, camera: last.camera, to: needed)
+        guard moved != now else { return }
+        node.simdWorldPosition = moved
+        models[index].transform = flatten(node.simdTransform)
+        Diagnostics.log(String(format: "Placing: %.2f m tall, %.2f m wide, pushed back to %.2f m to be seen whole", height, width, needed))
     }
 
     /// A newly placed model's bottom on the spot it was placed at (its own origin can be anywhere: a scan the builder
