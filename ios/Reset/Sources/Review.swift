@@ -222,25 +222,35 @@ struct FrameReview: View {
         .foregroundStyle(.white)
     }
 
-    /// Where a new model goes in a frame: on the floor-ish surface low in the picture, from the saved
-    /// depth, or a metre and a bit straight ahead when the frame has none.
+    /// Where a new model goes in a frame: on the floor, a little below the middle of the picture.
     private func placement(for frame: Keyframe) -> (transform: simd_float4x4, right: SIMD3<Float>) {
         let camera = frame.cameraToWorld
         var right = camera.columns.0.xyz
         right.y = 0
         right = simd_length(right) > 0.01 ? simd_normalize(right) : SIMD3(1, 0, 0)
-        var spot: SIMD3<Float>?
+        // Phil, 2026-11-29: "place them on the floor". The floor under three points down the middle of the picture
+        // where the frame has depth, else 1.4 m below where the phone was; the model lands where the line a little below
+        // the middle of the picture meets it, 1.8 to 4 m away (PlacementMath, as on the live camera).
+        let eye = frame.position
+        var found: [Float] = []
         if let file = frame.depthFile, frame.depthWidth > 0, frame.depthHeight > 0,
            let data = try? Data(contentsOf: folder.appendingPathComponent(file)) {
             let values = DepthMap.floats(data)
-            let n = frame.turn.sensor(fromUpright: SIMD2(0.5, 0.7))
-            let x = n.x * Float(frame.depthWidth), y = n.y * Float(frame.depthHeight)
-            if let metres = DepthMap.planeDepth(values, width: frame.depthWidth, height: frame.depthHeight, x: x, y: y, radius: 10)
-                ?? DepthMap.sample(values, width: frame.depthWidth, height: frame.depthHeight, x: Int(x), y: Int(y)) {
-                spot = frame.point(atSensor: n, metres: metres)
+            for down in [Float(PlacementMath.lookPoint), 0.8, 0.92] {
+                let n = frame.turn.sensor(fromUpright: SIMD2(0.5, down))
+                let x = n.x * Float(frame.depthWidth), y = n.y * Float(frame.depthHeight)
+                if let metres = DepthMap.planeDepth(values, width: frame.depthWidth, height: frame.depthHeight, x: x, y: y, radius: 10)
+                    ?? DepthMap.sample(values, width: frame.depthWidth, height: frame.depthHeight, x: Int(x), y: Int(y)),
+                   let point = frame.point(atSensor: n, metres: metres) {
+                    found.append(point.y)
+                }
             }
         }
-        let place = spot ?? frame.point(atSensor: SIMD2(0.5, 0.5), metres: 1.3) ?? frame.position + frame.forward
+        let floor = PlacementMath.floorHeight(camera: eye, found: found)
+        let n = frame.turn.sensor(fromUpright: SIMD2(0.5, Float(PlacementMath.lookPoint)))
+        var look = frame.forward
+        if let ahead = frame.point(atSensor: n, metres: 1), simd_length(ahead - eye) > 0.01 { look = simd_normalize(ahead - eye) }
+        let place = PlacementMath.spot(camera: eye, look: look, ahead: frame.forward, floorY: floor.y)
         var transform = matrix_identity_float4x4
         transform.columns.3 = SIMD4(place.x, place.y, place.z, 1)
         return (transform, right)

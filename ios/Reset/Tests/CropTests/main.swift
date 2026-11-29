@@ -792,21 +792,51 @@ do {
           && FileManager.default.contentsEqual(atPath: source.path, andPath: copied.path), "cut-out pictures: a picture without a cut-out is copied as it is")
 }
 
-// Placing (PlacementMath): new models stand low in the view, on a surface below the phone or about where the floor is.
+// Placing (PlacementMath), Phil 2026-11-29: "Models keep loading above me and too close, place them on the floor".
 do {
-    let eye = SIMD3<Float>(0, 1.5, 0), ahead = SIMD3<Float>(0, -0.3, -1)
-    let floor = SIMD3<Float>(0, 0, -2)
-    check(PlacementMath.spot(camera: eye, forward: ahead, surface: floor) == floor, "placing: on the floor found below the middle of the picture")
-    let none = PlacementMath.spot(camera: eye, forward: ahead, surface: nil)
-    check(abs(none.y - 0.2) < 0.001 && abs(none.z + 1.5) < 0.001 && abs(none.x) < 0.001, "placing: nothing found, 1.5 m ahead and 1.3 m below the phone (\(none))")
-    let level = PlacementMath.spot(camera: eye, forward: SIMD3(0, 0, -1), surface: SIMD3(0, 1.45, -2))
-    check(level.y < 0.5, "placing: a surface at eye height isn't used, the model goes low (\(level.y))")
-    let far = PlacementMath.spot(camera: eye, forward: ahead, surface: SIMD3(0, 0, -9))
-    check(abs(far.z + 1.5) < 0.001 && abs(far.y) < 0.001, "placing: a floor far away gives the height, the model stays 1.5 m ahead (\(far))")
-    let table = SIMD3<Float>(0.1, 0.9, -0.3)
-    check(PlacementMath.spot(camera: eye, forward: SIMD3(0, -1, -0.2), surface: table) == table, "placing: a table close below the phone is used")
-    let down = PlacementMath.spot(camera: eye, forward: SIMD3(0, -1, 0), surface: nil)
-    check(down.y < eye.y && abs(simd_length(SIMD2(down.x, down.z)) - 1.5) < 0.001, "placing: looking straight down still places ahead and below")
+    let eye = SIMD3<Float>(0, 1.5, 0)
+    let down20 = simd_normalize(SIMD3<Float>(0, -0.36, -1))  // about 20 degrees down
+    let ahead = SIMD3<Float>(0, 0, -1)
+    // The floor: only surfaces 0.9 to 2.3 m below the phone; the lowest of them.
+    check(PlacementMath.floorHeight(camera: eye, found: [0.02, -0.01]).y == -0.01, "placing: the lowest floor-like surface is the floor")
+    let table = PlacementMath.floorHeight(camera: eye, found: [0.75])
+    check(!table.found && abs(table.y - 0.1) < 0.001, "placing: a table top is not the floor, the floor is taken 1.4 m down (\(table.y))")
+    check(!PlacementMath.floorHeight(camera: eye, found: [1.3, -3]).found, "placing: a surface at eye height or far below is not the floor")
+    let none = PlacementMath.floorHeight(camera: eye, found: [])
+    check(!none.found && abs(none.y - 0.1) < 0.001, "placing: nothing found, the floor is 1.4 m below the phone")
+    // The spot: on the floor, where the look line meets it, 1.8 to 4 m away.
+    let spot = PlacementMath.spot(camera: eye, look: down20, ahead: ahead, floorY: 0)
+    let d = simd_length(SIMD2(spot.x, spot.z))
+    check(spot.y == 0 && abs(d - 4) < 0.001, "placing: 20 degrees down meets the floor at 4.2 m, kept within 4 m (\(spot))")
+    let steep = PlacementMath.spot(camera: eye, look: simd_normalize(SIMD3<Float>(0, -1, -0.5)), ahead: ahead, floorY: 0)
+    check(abs(simd_length(SIMD2(steep.x, steep.z)) - 1.8) < 0.001 && steep.y == 0, "placing: looking steeply down, never nearer than 1.8 m (\(steep))")
+    let mid = PlacementMath.spot(camera: eye, look: simd_normalize(SIMD3<Float>(0, -1, -2)), ahead: ahead, floorY: 0)
+    check(abs(mid.z + 3) < 0.01 && abs(mid.x) < 0.001, "placing: looking 27 degrees down lands 3 m ahead (\(mid))")
+    let level = PlacementMath.spot(camera: eye, look: ahead, ahead: ahead, floorY: 0)
+    check(abs(level.z + 4) < 0.001 && level.y == 0, "placing: looking level, 4 m ahead on the floor, not at eye height (\(level))")
+    let up = PlacementMath.spot(camera: eye, look: simd_normalize(SIMD3<Float>(0, 0.5, -1)), ahead: ahead, floorY: 0)
+    check(up.y == 0 && abs(up.z + 4) < 0.001, "placing: looking up still lands on the floor")
+    let straightDown = PlacementMath.spot(camera: eye, look: SIMD3(0, -1, 0), ahead: SIMD3(1, 0, 0), floorY: 0)
+    check(abs(straightDown.x - 1.8) < 0.001 && straightDown.y == 0, "placing: looking straight down, 1.8 m towards the top of the screen")
+    // Seen whole: a person stands further back than a small box, more so in landscape.
+    let portrait = PlacementMath.visibleTangents(long: 0.64, short: 0.48, aspect: 0.46)
+    check(abs(portrait.high - 0.64) < 0.001 && abs(portrait.wide - 0.2944) < 0.001, "placing: portrait shows the picture's long side up, cropped across (\(portrait))")
+    let landscape = PlacementMath.visibleTangents(long: 0.64, short: 0.48, aspect: 1 / 0.46)
+    check(abs(landscape.wide - 0.64) < 0.001 && abs(landscape.high - 0.2944) < 0.001, "placing: landscape the other way round (\(landscape))")
+    let box = PlacementMath.fitDistance(height: 0.5, width: 0.4, eye: 1.4, wide: portrait.wide, high: portrait.high)
+    check(box < 1.8, "placing: a small box fits from 1.8 m, no push back (\(box))")
+    let person = PlacementMath.fitDistance(height: 1.8, width: 0.6, eye: 1.4, wide: landscape.wide, high: landscape.high)
+    check(person > 3 && person < 5, "placing: a person in landscape stands 3 to 5 m away to be seen whole (\(person))")
+    let tallFits: Bool = {
+        let allowed = 2 * atan(landscape.high) * PlacementMath.fill
+        return atan2(1.4, person) + atan2(0.4, person) <= allowed + 0.001
+    }()
+    check(tallFits, "placing: at that distance the person really fits the screen's height")
+    let huge = PlacementMath.fitDistance(height: 12, width: 12, eye: 1.4, wide: portrait.wide, high: portrait.high)
+    check(huge == PlacementMath.furthestToFit, "placing: something huge goes no further than 7 m")
+    let pushed = PlacementMath.pushedBack(SIMD3(0, 0, -2), camera: eye, to: 3.5)
+    check(abs(pushed.z + 3.5) < 0.001 && pushed.y == 0 && pushed.x == 0, "placing: pushed straight back along the floor (\(pushed))")
+    check(PlacementMath.pushedBack(SIMD3(0, 0, -2), camera: eye, to: 1) == SIMD3(0, 0, -2), "placing: never pulled nearer")
 }
 
 print(failures == 0 ? "All crop tests passed" : "\(failures) crop test(s) failed")
