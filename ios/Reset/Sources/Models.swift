@@ -1831,6 +1831,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         group.insert(id)
         pinned.remove(id)
         Haptics.bump()
+        Diagnostics.log("Select more: \(group.count + 1) models together")
         refreshGroupMarks()
     }
 
@@ -2127,6 +2128,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         if let back = apply(step) { redoSteps.append(back) }
         Haptics.tap()
         refreshUndo()
+        Diagnostics.log("Model undo: \(undoSteps.count) more steps to undo")
     }
 
     func redoModel() {

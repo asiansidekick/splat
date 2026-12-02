@@ -12,6 +12,7 @@ struct HelpView: View {
     @AppStorage("tileGuide") private var tileGuide = false
     @AppStorage("simpleTouch") private var simpleTouch = false
     @ObservedObject private var look = StoryboardLook.shared
+    @ObservedObject private var testDay = TestDayStore.shared
     /// Made again each time this page shows, so a test just run (Surface test) is in the log sent.
     @State private var report = Diagnostics.reportURL()
 
@@ -31,6 +32,12 @@ struct HelpView: View {
                         Button { look.nextStyle() } label: {
                             Label("Style: \(look.styleName)", systemImage: "paintpalette")
                         }
+                    }
+                    // Improvement plan stage 1 (Phil, 2026-12-02): every feature not yet tried on a phone, with ticks and notes.
+                    NavigationLink {
+                        TestDayView()
+                    } label: {
+                        Label("Test day: \(testDay.checkedCount) of \(TestItem.all.count) checked", systemImage: "checklist")
                     }
                     NavigationLink {
                         SurfaceTestView()
@@ -86,6 +93,7 @@ struct HelpView: View {
                 }
                 Section("Touch") {
                     Toggle("Simple touch mode (experiment)", isOn: $simpleTouch)
+                        .onChange(of: simpleTouch) { _, on in Diagnostics.log("Simple touch: \(on ? "on" : "off")") }
                     step("hand.draw", "On, the Reset screen has no BACKGROUND and EDIT words. Touch a model and it moves; touch empty space and the view moves. Pinch sizes a picked model, or zooms the view. Two fingers slide the view. Double tap is Back to live. + adds things.")
                 }
                 Section("Tiling guide") {

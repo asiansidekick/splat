@@ -22,6 +22,11 @@ enum Diagnostics {
 
     static func log(_ message: String) {
         let line = "\(formatter.string(from: Date()))  \(message)\n"
+        // Test day: using a feature ticks it as tried.
+        if let item = TestItem.used(by: message) {
+            let id = item.id
+            Task { @MainActor in TestDayStore.shared.markTried(id) }
+        }
         queue.async {
             let data = Data(line.utf8)
             if let handle = try? FileHandle(forWritingTo: url) {
@@ -81,6 +86,7 @@ enum Diagnostics {
     /// A copy of the log with a header, ready to share.
     @MainActor static func reportURL() -> URL {
         let header = "Reset feedback report\nDevice: \(model()), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)\n\n"
+            + TestDayStore.shared.summary() + "\n\n"
         let body = (try? String(contentsOf: url, encoding: .utf8)) ?? "(log is empty)"
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("Reset feedback.txt")
         try? (header + body).write(to: out, atomically: true, encoding: .utf8)
