@@ -339,6 +339,7 @@ struct AssetGallery: View {
         .fullScreenCover(item: $fitting) { request in
             HeadFitScreen(head: request.head, start: request.start, done: { target, fit in
                 fitting = nil
+                Diagnostics.log("Head swap: \(request.head.title) put on a body")
                 // After the cover has gone, so the gallery can close behind it.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { putOn(request.head, target, fit) }
             }, cancel: { fitting = nil })
@@ -506,6 +507,7 @@ struct AssetGallery: View {
             puttingHead = nil
             switch result {
             case .success(let made):
+                Diagnostics.log("Head swap: \(scan.title)'s head on \(character.lastPathComponent)")
                 message = nil
                 newest = made
                 refresh()

@@ -402,7 +402,9 @@ struct CopyPoseChooser: ViewModifier {
                     if let pose {
                         placer.applyCopiedPose(pose, to: id)
                         Haptics.success()
+                        Diagnostics.log("Pose from photo: copied")
                     } else {
+                        Diagnostics.log("Pose from photo: no whole person found")
                         placer.modelError = "Couldn't find a whole person in that photo. Pick one with the person head to feet in view."
                     }
                 }
