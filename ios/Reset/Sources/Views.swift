@@ -520,6 +520,50 @@ struct CameraHome: View {
         }
     }
 
+    /// Phil, 2026-12-06: photos picked with "Stitch photos into one" are joined where they overlap into one photo
+    /// reference; any that overlap no other come in on their own, as with Import photos.
+    private func stitchPhotos(_ items: [PhotosPickerItem]) {
+        guard items.count > 1 else { importPhotos(items); return }
+        let count = min(items.count, PhotoStitch.maxPictures)
+        show(items.count > count ? "Stitching the first \(count) photos…" : "Stitching \(count) photos…", seconds: 180)
+        Task {
+            var photos: [Data] = []
+            for item in items.prefix(count) {
+                if let data = try? await item.loadTransferable(type: Data.self) { photos.append(data) }
+            }
+            let gathered = photos
+            let outcome = await Task.detached(priority: .userInitiated) { PhotoStitchImport.run(gathered) }.value
+            var imported: [Reference] = []
+            for panorama in outcome.panoramas {
+                let setup = Slate.nextSetup(scene: nextScene, in: references + imported)
+                let taken = panorama.members.first.flatMap { PhotoLibrary.takenDate(photos[$0]) }
+                if let reference = try? PhotoLibrary.makeReference(
+                    from: panorama.jpeg, scene: nextScene, setup: setup, maxSide: 4096,
+                    name: "Stitched from \(panorama.members.count) photos", taken: taken) {
+                    imported.append(reference)
+                }
+            }
+            let stitched = imported.count
+            for k in outcome.loose {
+                let setup = Slate.nextSetup(scene: nextScene, in: references + imported)
+                if let reference = try? PhotoLibrary.makeReference(from: photos[k], scene: nextScene, setup: setup) {
+                    imported.append(reference)
+                }
+            }
+            references = ReferenceStore.all()
+            nextSetup = Slate.nextSetup(scene: nextScene, in: references)
+            let alone = imported.count - stitched
+            if stitched == 0 {
+                show(alone > 0 ? "Those photos don't overlap, so they came in one by one" : "Could not import those photos", seconds: 4)
+            } else if alone > 0 {
+                show("Stitched into \(stitched == 1 ? "one photo" : "\(stitched) photos"). \(alone) didn't overlap and came in on \(alone == 1 ? "its" : "their") own", seconds: 4)
+            } else {
+                show(stitched == 1 ? "Stitched into one photo" : "Stitched into \(stitched) photos", seconds: 3)
+            }
+            selectedID = imported.first?.id ?? selectedID
+        }
+    }
+
     private func exportPhotos(_ reference: Reference) {
         Task {
             let images = PhotoLibrary.images(of: reference)
@@ -619,7 +663,7 @@ struct CameraHome: View {
             HelpView().onDisappear { seenHelp = true }
         case .gallery:
             Gallery(
-                references: references, selectedID: $selectedID, thumbnails: thumbnails, onImport: importPhotos,
+                references: references, selectedID: $selectedID, thumbnails: thumbnails, onImport: importPhotos, onStitch: stitchPhotos,
                 onSync: { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.panel = .sync } },
                 onGroup: group
             ) { action, reference in
@@ -1387,6 +1431,8 @@ struct Gallery: View {
     @Binding var selectedID: UUID?
     @ObservedObject var thumbnails: Thumbnails
     let onImport: ([PhotosPickerItem]) -> Void
+    /// Photos to be joined into one where they overlap.
+    let onStitch: ([PhotosPickerItem]) -> Void
     let onSync: () -> Void
     /// Puts the references into a sub-group of their scene ("" takes them out of any group).
     let onGroup: ([UUID], String) -> Void
@@ -1399,12 +1445,16 @@ struct Gallery: View {
     @State private var showingCallSheet = false
     @ObservedObject private var callSheet = CallSheetStore.shared
     @State private var picked: [PhotosPickerItem] = []
+    @State private var picking = false
+    /// The photos being picked are to be stitched into one.
+    @State private var stitching = false
     @State private var query = ""
     @ObservedObject private var search = ImageIndex.shared
 
     init(
         references: [Reference], selectedID: Binding<UUID?>, thumbnails: Thumbnails,
-        onImport: @escaping ([PhotosPickerItem]) -> Void, onSync: @escaping () -> Void = {},
+        onImport: @escaping ([PhotosPickerItem]) -> Void, onStitch: @escaping ([PhotosPickerItem]) -> Void = { _ in },
+        onSync: @escaping () -> Void = {},
         onGroup: @escaping ([UUID], String) -> Void = { _, _ in },
         action: @escaping (Action, Reference) -> Void
     ) {
@@ -1412,6 +1462,7 @@ struct Gallery: View {
         _selectedID = selectedID
         self.thumbnails = thumbnails
         self.onImport = onImport
+        self.onStitch = onStitch
         self.onSync = onSync
         self.onGroup = onGroup
         self.action = { act, reference in Self.remember(reference.id); action(act, reference) }
@@ -1472,7 +1523,17 @@ struct Gallery: View {
                         Button { showingCallSheet = true } label: { Image(systemName: "doc.text.viewfinder") }
                             .accessibilityLabel("Call sheet")
                     }
-                    PhotosPicker(selection: $picked, matching: .images) {
+                    // Phil, 2026-12-06: photos can also be stitched into one as they come in.
+                    Menu {
+                        Button {
+                            stitching = false
+                            picking = true
+                        } label: { Label("Import photos", systemImage: "photo.on.rectangle") }
+                        Button {
+                            stitching = true
+                            picking = true
+                        } label: { Label("Stitch photos into one", systemImage: "pano") }
+                    } label: {
                         Image(systemName: "square.and.arrow.down")
                     }
                     .accessibilityLabel("Import from Photos")
@@ -1501,9 +1562,12 @@ struct Gallery: View {
                 }
             }
             .sheet(isPresented: $showingCallSheet) { CallSheetSheet().themed() }
+            .photosPicker(
+                isPresented: $picking, selection: $picked, maxSelectionCount: stitching ? PhotoStitch.maxPictures : nil,
+                selectionBehavior: .ordered, matching: .images)
             .onChange(of: picked) { _, items in
                 guard !items.isEmpty else { return }
-                onImport(items)
+                if stitching { onStitch(items) } else { onImport(items) }
                 picked = []
                 dismiss()
             }

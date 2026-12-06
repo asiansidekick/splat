@@ -15,6 +15,10 @@ struct TestItem: Identifiable {
 
     /// Newest first.
     static let all: [TestItem] = [
+        TestItem(id: "stitch", title: "Stitch photos into one", build: 1434,
+                 steps: "Take 3 to 5 photos turning on the spot, each overlapping the last by about a third. Open the references, tap the arrow at the top, choose Stitch photos into one and pick them.",
+                 expect: "One wide photo comes in with no visible joins or steps. Any photo that doesn't overlap comes in on its own.",
+                 logStarts: ["Stitch photos:"]),
         TestItem(id: "floor", title: "New models on the floor", build: 1432,
                  steps: "Tap 3D models, then People, and add the chair or a person.",
                  expect: "It stands on the floor 2 to 4 m ahead, a little below the middle of the screen. A big one sits further back so all of it shows.",
