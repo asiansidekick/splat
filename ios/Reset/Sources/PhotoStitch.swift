@@ -138,44 +138,65 @@ enum PhotoStitch {
         let inGroup = Set(members)
         let pairs = allPairs.filter { inGroup.contains($0.i) && inGroup.contains($0.j) }
         let sizes = Dictionary(uniqueKeysWithValues: members.map { ($0, works[$0].size) })
-
-        // Flat first; a wide turn (or a stretched photo) goes round a cylinder instead.
-        var mapping = StitchMapping.flatMapping(sizes: sizes)
-        guard var placed = place(members, pairs: pairs, mapping: mapping) else { return nil }
-        var bounds = placed.bounds(members, mapping: mapping)
-        let referenceSize = sizes[placed.reference]!
-        let flatFits = members.allSatisfy { placed.h[$0]!.sane(width: sizes[$0]!.x, height: sizes[$0]!.y) }
-            && max(bounds.hi.x - bounds.lo.x, bounds.hi.y - bounds.lo.y) <= 2 * max(referenceSize.x, referenceSize.y)
-        if !flatFits {
-            // Photos without lens details: the focal length the overlaps themselves point to, else a phone's main lens.
-            let estimated = estimateFocal(pairs, sizes: sizes)
-            var focals: [Int: Double] = [:]
-            for k in members {
-                let size = sizes[k]!
-                focals[k] = pictures[k].focal.map { $0 * works[k].scale } ?? estimated ?? 0.75 * max(size.x, size.y)
-            }
-            log("Stitch: round, lens \(members.map { String(Int(focals[$0]! / works[$0].scale)) }.joined(separator: ", ")) px\(estimated == nil ? "" : " (from overlaps \(Int(estimated!)) work px)")")
-            mapping = StitchMapping.roundMapping(sizes: sizes, focals: focals)
-            guard let roundPlaced = place(members, pairs: pairs, mapping: mapping) else { return nil }
-            placed = roundPlaced
-            bounds = placed.bounds(members, mapping: mapping)
+        let scales = Dictionary(uniqueKeysWithValues: members.map { ($0, works[$0].scale) })
+        // Photos without lens details: the focal length the overlaps themselves point to, else a phone's main lens.
+        let estimated = estimateFocal(pairs, sizes: sizes)
+        var focals: [Int: Double] = [:]
+        for k in members {
+            let size = sizes[k]!
+            focals[k] = pictures[k].focal.map { $0 * works[k].scale } ?? estimated ?? 0.75 * max(size.x, size.y)
         }
-        let span = bounds.hi - bounds.lo
+
+        // Flat (homographies) while the photos stay within about 57° of the middle one: right for a wall shot from
+        // several places as well as for turning. Wider, the photos are drawn round a cylinder from their turns.
+        var chosen: StitchPlacement?
+        if let placed = place(members, pairs: pairs) {
+            let flat = StitchPlacement(round: false, reference: placed.reference, sizes: sizes, scales: scales, h: placed.h,
+                                       rotations: [:], focals: focals, planeFocal: focals[placed.reference]!)
+            let referenceSize = sizes[placed.reference]!
+            let centre = referenceSize / 2
+            let f = focals[placed.reference]!
+            var widest = 0.0
+            var fits = members.allSatisfy { placed.h[$0]!.sane(width: sizes[$0]!.x, height: sizes[$0]!.y) }
+            for k in members where fits {
+                for p in flat.edge(k, steps: 4) {
+                    guard let q = flat.toPlane(k, p) else { fits = false; break }
+                    widest = max(widest, atan((((q - centre) * (q - centre)).sum()).squareRoot() / f))
+                }
+            }
+            log("Stitch: flat fit \(fits ? "ok" : "no"), widest \(Int(widest * 180 / .pi))°")
+            if fits, widest <= 1.0 { chosen = flat }
+        }
+        if chosen == nil {
+            guard let turned = turns(members, pairs: pairs, sizes: sizes, focals: focals, log: log) else { return nil }
+            chosen = StitchPlacement(round: true, reference: turned.reference, sizes: sizes, scales: scales, h: [:],
+                                        rotations: turned.rotations, focals: turned.focals, planeFocal: turned.focals[turned.reference]!)
+        }
+        guard let placement = chosen else { return nil }
+        let reference = placement.reference
+        var lo = SIMD2(Double.infinity, .infinity), hi = SIMD2(-Double.infinity, -.infinity)
+        for k in members {
+            for p in placement.edge(k, steps: 8) {
+                guard let q = placement.toPlane(k, p) else { continue }
+                lo = pointwiseMin(lo, q)
+                hi = pointwiseMax(hi, q)
+            }
+        }
+        let span = hi - lo
         guard span.x > 1, span.y > 1, span.x.isFinite, span.y.isFinite else { return nil }
-        // Never more detail than the reference photo has, and never too big for memory.
-        let fullScale = 1 / works[placed.reference].scale
+        // Never more detail than the photos have, and never too big for memory.
+        let fullScale = 1 / works[reference].scale
         let outScale = min(fullScale, Double(maxOutputSide) / max(span.x, span.y),
                            (Double(maxOutputPixels) / (span.x * span.y)).squareRoot())
-        log("Stitch: photos \(members.map { String($0 + 1) }.joined(separator: ", ")) joined \(mapping.round ? "round" : "flat") on photo \(placed.reference + 1), \(Int(span.x * outScale))×\(Int(span.y * outScale))")
+        log("Stitch: photos \(members.map { String($0 + 1) }.joined(separator: ", ")) joined \(placement.round ? "round" : "flat"), \(Int(span.x * outScale))×\(Int(span.y * outScale))")
 
         let gains = Self.gains(members, pairs: pairs, works: works, pictures: pictures)
-        let placement = StitchPlacement(h: placed.h, mapping: mapping, scales: Dictionary(uniqueKeysWithValues: members.map { ($0, works[$0].scale) }))
         let canvas = StitchRenderer.render(members, placement: placement, pictures: pictures, gains: gains,
-                                     lo: bounds.lo, span: span, scale: outScale)
+                                           lo: lo, span: span, scale: outScale)
         let crop = StitchRenderer.cropRect(canvas)
         let rgba = StitchRenderer.cropped(canvas, crop)
-        return StitchPanorama(width: crop.w, height: crop.h, rgba: rgba, members: members, reference: placed.reference,
-                              round: mapping.round, placement: placement)
+        return StitchPanorama(width: crop.w, height: crop.h, rgba: rgba, members: members, reference: reference,
+                              round: placement.round, placement: placement)
     }
 
     /// A camera turning on the spot makes each pair's homography K R K⁻¹, which gives the focal length
@@ -212,38 +233,14 @@ enum PhotoStitch {
 
     struct Placed {
         let reference: Int
-        /// Mapped picture plane (work pixels, flat or round) → the reference's mapped plane.
+        /// Work pixels → the reference's work pixels.
         var h: [Int: StitchMatrix]
-
-        func bounds(_ members: [Int], mapping: StitchMapping) -> (lo: SIMD2<Double>, hi: SIMD2<Double>) {
-            var lo = SIMD2(Double.infinity, .infinity), hi = SIMD2(-Double.infinity, -.infinity)
-            for k in members {
-                let size = mapping.sizes[k]!
-                for step in 0...8 {
-                    let t = Double(step) / 8
-                    for p in [SIMD2(t * size.x, 0), SIMD2(t * size.x, size.y), SIMD2(0, t * size.y), SIMD2(size.x, t * size.y)] {
-                        guard let q = h[k]!.apply(mapping.forward(k, p)) else { continue }
-                        lo = pointwiseMin(lo, q)
-                        hi = pointwiseMax(hi, q)
-                    }
-                }
-            }
-            return (lo, hi)
-        }
     }
 
     /// Fits every member into the most connected member's view: each new photo is fitted to all the photos already
     /// placed that it overlaps, then every photo is refitted twice against all its neighbours.
-    static func place(_ members: [Int], pairs: [Pair], mapping: StitchMapping) -> Placed? {
-        var weight: [Int: Int] = [:]
-        for pair in pairs {
-            weight[pair.i, default: 0] += pair.pi.count
-            weight[pair.j, default: 0] += pair.pi.count
-        }
-        let reference = members.max { a, b in
-            let wa = weight[a] ?? 0, wb = weight[b] ?? 0
-            return wa != wb ? wa < wb : a > b
-        }!
+    static func place(_ members: [Int], pairs: [Pair]) -> Placed? {
+        let reference = mostConnected(members, pairs: pairs)
         var placed = Placed(reference: reference, h: [reference: .identity])
         var order = [reference]
         while placed.h.count < members.count {
@@ -255,19 +252,31 @@ enum PhotoStitch {
                 }
                 if count > bestCount { best = k; bestCount = count }
             }
-            guard let next = best, bestCount > 0, let h = fit(next, pairs: pairs, placed: placed.h, mapping: mapping) else { return nil }
+            guard let next = best, bestCount > 0, let h = fit(next, pairs: pairs, placed: placed.h) else { return nil }
             placed.h[next] = h
             order.append(next)
         }
         for _ in 0..<2 {
             for k in order.dropFirst() {
-                if let h = fit(k, pairs: pairs, placed: placed.h, mapping: mapping) { placed.h[k] = h }
+                if let h = fit(k, pairs: pairs, placed: placed.h) { placed.h[k] = h }
             }
         }
         return placed
     }
 
-    private static func fit(_ k: Int, pairs: [Pair], placed: [Int: StitchMatrix], mapping: StitchMapping) -> StitchMatrix? {
+    static func mostConnected(_ members: [Int], pairs: [Pair]) -> Int {
+        var weight: [Int: Int] = [:]
+        for pair in pairs {
+            weight[pair.i, default: 0] += pair.pi.count
+            weight[pair.j, default: 0] += pair.pi.count
+        }
+        return members.max { a, b in
+            let wa = weight[a] ?? 0, wb = weight[b] ?? 0
+            return wa != wb ? wa < wb : a > b
+        }!
+    }
+
+    private static func fit(_ k: Int, pairs: [Pair], placed: [Int: StitchMatrix]) -> StitchMatrix? {
         var source: [SIMD2<Double>] = []
         var target: [SIMD2<Double>] = []
         for pair in pairs {
@@ -277,13 +286,167 @@ enum PhotoStitch {
             else { continue }
             guard let h = placed[other] else { continue }
             for (a, b) in zip(mine, theirs) {
-                guard let q = h.apply(mapping.forward(other, b)) else { continue }
-                source.append(mapping.forward(k, a))
+                guard let q = h.apply(b) else { continue }
+                source.append(a)
                 target.append(q)
             }
         }
         guard source.count >= 4 else { return nil }
         return StitchHomography.solve(source, target)
+    }
+
+    // MARK: Turning on the spot
+
+    struct Turns {
+        let reference: Int
+        /// Camera → panorama, for rays (x right, y down, z ahead).
+        let rotations: [Int: StitchMatrix]
+        /// Work pixels.
+        let focals: [Int: Double]
+    }
+
+    /// Each photo's turn, found from all the overlaps together (Gauss-Newton on the angles between matching rays),
+    /// trying a few lens lengths round the first guess and keeping the one that fits best. Then turned so the
+    /// panorama's up is the photos' average up and its middle is their average direction (straight horizon).
+    static func turns(_ members: [Int], pairs: [Pair], sizes: [Int: SIMD2<Double>], focals: [Int: Double],
+                      log: (String) -> Void) -> Turns? {
+        let reference = mostConnected(members, pairs: pairs)
+        var best: (rotations: [Int: StitchMatrix], cost: Double, scale: Double)?
+        func attempt(_ scale: Double) {
+            let scaled = focals.mapValues { $0 * scale }
+            guard let found = solveTurns(members, reference: reference, pairs: pairs, sizes: sizes, focals: scaled) else { return }
+            if best == nil || found.cost < best!.cost { best = (found.rotations, found.cost, scale) }
+        }
+        for scale in [0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.4] { attempt(scale) }
+        guard let coarse = best?.scale else { return nil }
+        for step in [-0.06, -0.03, 0.03, 0.06] { attempt(coarse * (1 + step)) }
+        guard let found = best else { return nil }
+        log("Stitch: round, lens ×\(String(format: "%.2f", found.scale)), error \(String(format: "%.2f", found.cost.squareRoot())) px")
+
+        var up = SIMD3<Double>(0, 0, 0), ahead = SIMD3<Double>(0, 0, 0)
+        for r in found.rotations.values {
+            up += r.times(SIMD3(0, 1, 0))
+            ahead += r.times(SIMD3(0, 0, 1))
+        }
+        guard (up * up).sum() > 1e-9 else { return nil }
+        let y = up / (up * up).sum().squareRoot()
+        var z = ahead - (ahead * y).sum() * y
+        if (z * z).sum() < 1e-9 { z = found.rotations[reference]!.times(SIMD3(0, 0, 1)) - (found.rotations[reference]!.times(SIMD3(0, 0, 1)) * y).sum() * y }
+        z /= (z * z).sum().squareRoot()
+        let x = SIMD3(y.y * z.z - y.z * z.y, y.z * z.x - y.x * z.z, y.x * z.y - y.y * z.x)
+        let level = StitchMatrix(m: [x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z])
+        return Turns(reference: reference, rotations: found.rotations.mapValues { level * $0 },
+                     focals: focals.mapValues { $0 * found.scale })
+    }
+
+    /// The camera ray of a work pixel, unit length.
+    @inline(__always) static func ray(_ p: SIMD2<Double>, size: SIMD2<Double>, focal: Double) -> SIMD3<Double> {
+        let v = SIMD3((p.x - size.x / 2) / focal, (p.y - size.y / 2) / focal, 1)
+        return v / (v * v).sum().squareRoot()
+    }
+
+    static func solveTurns(_ members: [Int], reference: Int, pairs: [Pair], sizes: [Int: SIMD2<Double>],
+                           focals: [Int: Double]) -> (rotations: [Int: StitchMatrix], cost: Double)? {
+        // Rays of every match, once.
+        struct Link { let i: Int; let j: Int; let ui: [SIMD3<Double>]; let uj: [SIMD3<Double>] }
+        var links: [Link] = []
+        for pair in pairs {
+            guard let si = sizes[pair.i], let sj = sizes[pair.j], let fi = focals[pair.i], let fj = focals[pair.j] else { continue }
+            links.append(Link(i: pair.i, j: pair.j, ui: pair.pi.map { ray($0, size: si, focal: fi) },
+                              uj: pair.pj.map { ray($0, size: sj, focal: fj) }))
+        }
+        // Start: chain each pair's turn out from the reference, strongest overlaps first.
+        var rotations: [Int: StitchMatrix] = [reference: .identity]
+        while rotations.count < members.count {
+            var chosen: Pair?
+            for pair in pairs where (rotations[pair.i] == nil) != (rotations[pair.j] == nil) {
+                if chosen == nil || pair.pi.count > chosen!.pi.count { chosen = pair }
+            }
+            guard let pair = chosen else { return nil }
+            let si = sizes[pair.i]!, sj = sizes[pair.j]!, fi = focals[pair.i]!, fj = focals[pair.j]!
+            let ki = StitchMatrix(m: [fi, 0, si.x / 2, 0, fi, si.y / 2, 0, 0, 1])
+            let kjInverse = StitchMatrix(m: [1 / fj, 0, -sj.x / (2 * fj), 0, 1 / fj, -sj.y / (2 * fj), 0, 0, 1])
+            // K_j⁻¹ H K_i ≈ R_jᵀ R_i
+            guard let relative = (kjInverse * pair.h * ki).nearestRotation else { return nil }
+            if let ri = rotations[pair.i] { rotations[pair.j] = ri * relative.transposed }
+            else if let rj = rotations[pair.j] { rotations[pair.i] = rj * relative }
+        }
+        let free = members.filter { $0 != reference }
+        let slot = Dictionary(uniqueKeysWithValues: free.enumerated().map { ($1, $0) })
+        let n = free.count * 3
+        let count = Double(links.reduce(0) { $0 + $1.ui.count })
+        guard count > 0 else { return nil }
+        func cost(_ r: [Int: StitchMatrix]) -> Double {
+            var sum = 0.0
+            for link in links {
+                let ri = r[link.i]!, rj = r[link.j]!
+                for (u, v) in zip(link.ui, link.uj) {
+                    let e = ri.times(u) - rj.times(v)
+                    sum += (e * e).sum()
+                }
+            }
+            return sum
+        }
+        func skew(_ a: SIMD3<Double>) -> [Double] { [0, -a.z, a.y, a.z, 0, -a.x, -a.y, a.x, 0] }
+        var current = cost(rotations)
+        var damping = 1e-3
+        if n > 0 {
+            for _ in 0..<20 {
+                var normal = [Double](repeating: 0, count: n * n)
+                var gradient = [Double](repeating: 0, count: n)
+                for link in links {
+                    let ri = rotations[link.i]!, rj = rotations[link.j]!
+                    let si = slot[link.i], sj = slot[link.j]
+                    for (u, v) in zip(link.ui, link.uj) {
+                        let a = ri.times(u), b = rj.times(v)
+                        let e = a - b
+                        // d e / d ω_i = -[a]×, d e / d ω_j = [b]×
+                        let ja = skew(a).map { -$0 }, jb = skew(b)
+                        let blocks: [(Int?, [Double])] = [(si, ja), (sj, jb)]
+                        for (sa, ma) in blocks {
+                            guard let sa else { continue }
+                            for r in 0..<3 {
+                                // gradient: Jᵀ e
+                                gradient[sa * 3 + r] += ma[0 * 3 + r] * e.x + ma[1 * 3 + r] * e.y + ma[2 * 3 + r] * e.z
+                            }
+                            for (sb, mb) in blocks {
+                                guard let sb else { continue }
+                                for r in 0..<3 {
+                                    for c in 0..<3 {
+                                        normal[(sa * 3 + r) * n + sb * 3 + c] += ma[r] * mb[c] + ma[3 + r] * mb[3 + c] + ma[6 + r] * mb[6 + c]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                var improved = false
+                for _ in 0..<6 {
+                    var damped = normal
+                    for k in 0..<n { damped[k * n + k] *= 1 + damping; damped[k * n + k] += 1e-9 }
+                    guard let step = StitchSolve.solve(damped, gradient.map { -$0 }, n: n) else { damping *= 10; continue }
+                    var trial = rotations
+                    for k in free {
+                        let s = slot[k]! * 3
+                        trial[k] = StitchMatrix.rotation(SIMD3(step[s], step[s + 1], step[s + 2])) * rotations[k]!
+                    }
+                    let trialCost = cost(trial)
+                    if trialCost < current {
+                        rotations = trial
+                        let gain = current - trialCost
+                        current = trialCost
+                        damping = max(damping / 10, 1e-7)
+                        improved = gain > 1e-12 * count
+                        break
+                    }
+                    damping *= 10
+                }
+                if !improved { break }
+            }
+        }
+        // Mean squared error in pixels of the reference's lens.
+        let f = focals[reference]!
+        return (rotations, current / count * f * f)
     }
 
     // MARK: Brightness
@@ -614,6 +777,38 @@ struct StitchMatrix {
         return StitchMatrix(m: inv.map { $0 / det })
     }
 
+    var transposed: StitchMatrix { StitchMatrix(m: [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]) }
+
+    @inline(__always) func times(_ v: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(m[0] * v.x + m[1] * v.y + m[2] * v.z, m[3] * v.x + m[4] * v.y + m[5] * v.z, m[6] * v.x + m[7] * v.y + m[8] * v.z)
+    }
+
+    /// Turn by the vector's length (radians) about its direction (Rodrigues).
+    static func rotation(_ w: SIMD3<Double>) -> StitchMatrix {
+        let angle = (w * w).sum().squareRoot()
+        guard angle > 1e-12 else { return .identity }
+        let k = w / angle, c = cos(angle), s = sin(angle), t = 1 - c
+        return StitchMatrix(m: [
+            t * k.x * k.x + c, t * k.x * k.y - s * k.z, t * k.x * k.z + s * k.y,
+            t * k.x * k.y + s * k.z, t * k.y * k.y + c, t * k.y * k.z - s * k.x,
+            t * k.x * k.z - s * k.y, t * k.y * k.z + s * k.x, t * k.z * k.z + c,
+        ])
+    }
+
+    /// The rotation nearest this matrix (scaled to determinant 1, then the polar iteration X ← (X + X⁻ᵀ) / 2).
+    var nearestRotation: StitchMatrix? {
+        let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+        guard abs(det) > 1e-15, det.isFinite else { return nil }
+        let scale = det > 0 ? pow(det, 1.0 / 3) : -pow(-det, 1.0 / 3)
+        var x = StitchMatrix(m: m.map { $0 / scale })
+        for _ in 0..<12 {
+            guard let inverse = x.inverse else { return nil }
+            let t = inverse.transposed
+            x = StitchMatrix(m: (0..<9).map { (x.m[$0] + t.m[$0]) / 2 })
+        }
+        return x.m.allSatisfy(\.isFinite) ? x : nil
+    }
+
     /// nil behind the camera (w ≤ 0).
     @inline(__always) func apply(_ p: SIMD2<Double>) -> SIMD2<Double>? {
         let w = m[6] * p.x + m[7] * p.y + m[8]
@@ -742,44 +937,64 @@ enum StitchSolve {
     }
 }
 
-/// Flat: work pixels as they are. Round: work pixels on a cylinder round the camera (angle × focal, height × focal).
-struct StitchMapping {
-    let round: Bool
-    let sizes: [Int: SIMD2<Double>]
-    let focals: [Int: Double]
-
-    static func flatMapping(sizes: [Int: SIMD2<Double>]) -> StitchMapping { StitchMapping(round: false, sizes: sizes, focals: [:]) }
-    static func roundMapping(sizes: [Int: SIMD2<Double>], focals: [Int: Double]) -> StitchMapping {
-        StitchMapping(round: true, sizes: sizes, focals: focals)
-    }
-
-    @inline(__always) func forward(_ k: Int, _ p: SIMD2<Double>) -> SIMD2<Double> {
-        guard round, let f = focals[k], let size = sizes[k] else { return p }
-        let x = p.x - size.x / 2, y = p.y - size.y / 2
-        return SIMD2(f * atan2(x, f), f * y / (x * x + f * f).squareRoot())
-    }
-
-    @inline(__always) func backward(_ k: Int, _ p: SIMD2<Double>) -> SIMD2<Double>? {
-        guard round, let f = focals[k], let size = sizes[k] else { return p }
-        let angle = p.x / f
-        guard abs(angle) < 1.5 else { return nil }
-        let c = cos(angle)
-        return SIMD2(f * tan(angle) + size.x / 2, p.y / c + size.y / 2)
-    }
-}
-
-/// How each member sits in the joined picture.
+/// How each member sits in the joined picture. The picture's plane is, flat, the reference photo's work pixels;
+/// round, a cylinder round the camera (angle × planeFocal across, height × planeFocal down).
 struct StitchPlacement {
-    /// Member's mapped plane → the reference's mapped plane.
-    let h: [Int: StitchMatrix]
-    let mapping: StitchMapping
-    /// Work pixels per full picture pixel.
+    let round: Bool
+    let reference: Int
+    /// Work sizes and work pixels per full picture pixel.
+    let sizes: [Int: SIMD2<Double>]
     let scales: [Int: Double]
+    /// Flat: work pixels → plane.
+    let h: [Int: StitchMatrix]
+    /// Round: camera → panorama turn, and each lens in work pixels.
+    let rotations: [Int: StitchMatrix]
+    let focals: [Int: Double]
+    let planeFocal: Double
 
+    /// Points round a member's edge, in its work pixels.
+    func edge(_ k: Int, steps: Int) -> [SIMD2<Double>] {
+        guard let size = sizes[k] else { return [] }
+        var out: [SIMD2<Double>] = []
+        for step in 0...steps {
+            let t = Double(step) / Double(steps)
+            out += [SIMD2(t * size.x, 0), SIMD2(t * size.x, size.y), SIMD2(0, t * size.y), SIMD2(size.x, t * size.y)]
+        }
+        return out
+    }
+
+    func toPlane(_ k: Int, _ p: SIMD2<Double>) -> SIMD2<Double>? {
+        if !round { return h[k]?.apply(p) }
+        guard let r = rotations[k], let size = sizes[k], let f = focals[k] else { return nil }
+        let d = r.times(PhotoStitch.ray(p, size: size, focal: f))
+        let across = (d.x * d.x + d.z * d.z).squareRoot()
+        guard across > 1e-9 else { return nil }
+        return SIMD2(planeFocal * atan2(d.x, d.z), planeFocal * d.y / across)
+    }
+
+    /// Plane → a member's work pixels, through a matrix made by `sourceMatrix`.
+    @inline(__always) static func toWork(
+        _ q: SIMD2<Double>, round: Bool, matrix: StitchMatrix, focal: Double, centre: SIMD2<Double>, planeFocal: Double
+    ) -> SIMD2<Double>? {
+        if !round { return matrix.apply(q) }
+        let angle = q.x / planeFocal
+        let d = matrix.times(SIMD3(sin(angle), q.y / planeFocal, cos(angle)))
+        guard d.z > 1e-3 else { return nil }
+        return SIMD2(centre.x + focal * d.x / d.z, centre.y + focal * d.y / d.z)
+    }
+
+    /// Flat: the inverse homography; round: the turn back from the panorama to the camera.
+    func sourceMatrix(_ k: Int) -> StitchMatrix? { round ? rotations[k]?.transposed : h[k]?.inverse }
+
+    func toWork(_ k: Int, _ q: SIMD2<Double>) -> SIMD2<Double>? {
+        guard let matrix = sourceMatrix(k), let size = sizes[k] else { return nil }
+        return Self.toWork(q, round: round, matrix: matrix, focal: focals[k] ?? 1, centre: size / 2, planeFocal: planeFocal)
+    }
+
+    /// Where a pixel of one member (full picture pixels) lands in another.
     func map(_ point: SIMD2<Double>, from: Int, to: Int) -> SIMD2<Double>? {
-        guard let hFrom = h[from], let hTo = h[to]?.inverse, let sFrom = scales[from], let sTo = scales[to],
-              let plane = hFrom.apply(mapping.forward(from, point * sFrom)),
-              let mine = hTo.apply(plane), let work = mapping.backward(to, mine) else { return nil }
+        guard let sFrom = scales[from], let sTo = scales[to], let plane = toPlane(from, point * sFrom),
+              let work = toWork(to, plane) else { return nil }
         return work / sTo
     }
 }
@@ -805,35 +1020,33 @@ enum StitchRenderer {
         let height = max(1, Int((span.y * scale).rounded(.up)))
         struct Source {
             let k: Int
-            let inverse: StitchMatrix
+            let matrix: StitchMatrix
+            let focal: Double
+            let centre: SIMD2<Double>
             let box: (x0: Int, y0: Int, x1: Int, y1: Int)
             let toFull: Double
             let gain: SIMD3<Float>
         }
         var sources: [Source] = []
         for k in members {
-            guard let inverse = placement.h[k]?.inverse, let workScale = placement.scales[k] else { continue }
-            let size = placement.mapping.sizes[k]!
+            guard let matrix = placement.sourceMatrix(k), let workScale = placement.scales[k], let size = placement.sizes[k] else { continue }
             var x0 = Double.infinity, y0 = Double.infinity, x1 = -Double.infinity, y1 = -Double.infinity
-            for step in 0...16 {
-                let t = Double(step) / 16
-                for p in [SIMD2(t * size.x, 0), SIMD2(t * size.x, size.y), SIMD2(0, t * size.y), SIMD2(size.x, t * size.y)] {
-                    guard let q = placement.h[k]!.apply(placement.mapping.forward(k, p)) else { continue }
-                    let c = (q - lo) * scale
-                    x0 = min(x0, c.x); y0 = min(y0, c.y); x1 = max(x1, c.x); y1 = max(y1, c.y)
-                }
+            for p in placement.edge(k, steps: 16) {
+                guard let q = placement.toPlane(k, p) else { continue }
+                let c = (q - lo) * scale
+                x0 = min(x0, c.x); y0 = min(y0, c.y); x1 = max(x1, c.x); y1 = max(y1, c.y)
             }
             guard x0.isFinite, y0.isFinite, x1.isFinite, y1.isFinite else { continue }
             func clampInt(_ v: Double) -> Int { Int(min(max(v, -1e6), 1e6)) }
             let g = gains[k] ?? SIMD3(1, 1, 1)
             sources.append(Source(
-                k: k, inverse: inverse,
+                k: k, matrix: matrix, focal: placement.focals[k] ?? 1, centre: size / 2,
                 box: (clampInt(x0) - 2, clampInt(y0) - 2, clampInt(x1) + 2, clampInt(y1) + 2),
                 toFull: 1 / workScale, gain: SIMD3(Float(g.x), Float(g.y), Float(g.z))))
         }
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         var covered = [Bool](repeating: false, count: width * height)
-        let mapping = placement.mapping
+        let round = placement.round, planeFocal = placement.planeFocal
         let allSources = sources
         rgba.withUnsafeMutableBufferPointer { out in
             covered.withUnsafeMutableBufferPointer { cover in
@@ -848,7 +1061,9 @@ enum StitchRenderer {
                             for source in allSources {
                                 guard x >= source.box.x0, x <= source.box.x1, y >= source.box.y0, y <= source.box.y1 else { continue }
                                 let plane = SIMD2(Double(x) / scale + lo.x, planeY)
-                                guard let mapped = source.inverse.apply(plane), let work = mapping.backward(source.k, mapped) else { continue }
+                                guard let work = StitchPlacement.toWork(
+                                    plane, round: round, matrix: source.matrix, focal: source.focal, centre: source.centre,
+                                    planeFocal: planeFocal) else { continue }
                                 let picture = pictures[source.k]
                                 let px = work.x * source.toFull, py = work.y * source.toFull
                                 let w = Double(picture.width), h = Double(picture.height)
