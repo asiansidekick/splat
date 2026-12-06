@@ -128,6 +128,24 @@ jobs:
           cat person-results.txt
           sed -nE 's/^FAIL  (.*)$/::error::\1/p' person-results.txt
           exit $status
+      - name: Stitch tests
+        working-directory: ios/Reset
+        run: |
+          # Stitch photos into one: synthetic photos of a wall turning on the spot, joined and checked against the true positions.
+          if ! swiftc -O Sources/PhotoStitch.swift Tests/StitchTests/main.swift -o stitch-tests > stitch-compile.log 2>&1; then
+            grep -E ": error: " stitch-compile.log | sort -u | head -10 \
+              | sed -E 's#^(.*/)?((Sources|Tests)/[^:]+):([0-9]+):([0-9]+): error: (.*)$#::error file=ios/Reset/\2,line=\4,col=\5::\6#'
+            tail -40 stitch-compile.log
+            exit 1
+          fi
+          set +e
+          ./stitch-tests test-pictures > stitch-results.txt 2>&1
+          status=$?
+          set -e
+          cat stitch-results.txt
+          sed -nE 's/^FAIL  (.*)$/::error::\1/p' stitch-results.txt
+          cp stitch-results.txt test-pictures/ 2>/dev/null || true
+          exit $status
       - name: Publish test pictures
         if: always()
         # Only for reading the pictures; a failed upload must not hold back the app build.

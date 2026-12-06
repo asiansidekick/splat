@@ -67,11 +67,12 @@ enum PhotoLibrary {
     }
 
     /// Makes a photo-only reference from an imported photo: the photo becomes its ghost.
-    static func makeReference(from data: Data, scene: String, setup: String) throws -> Reference {
+    /// A stitched picture keeps more detail (`maxSide` 4096), since it is wider than one photo.
+    static func makeReference(from data: Data, scene: String, setup: String, maxSide: CGFloat = 1920, name: String = "Photo", taken: Date? = nil) throws -> Reference {
         guard let source = UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
         // Stored upright and at most 1920 pixels on the long side.
         let longest = max(source.size.width, source.size.height)
-        let scale = min(1, 1920 / max(longest, 1))
+        let scale = min(1, maxSide / max(longest, 1))
         let size = CGSize(width: (source.size.width * scale).rounded(), height: (source.size.height * scale).rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -94,14 +95,14 @@ enum PhotoLibrary {
             intrinsics: flatten(intrinsics), imageWidth: Int(size.width), imageHeight: Int(size.height),
             depthWidth: 0, depthHeight: 0)
         var reference = Reference(
-            id: id, scene: scene, setup: setup, name: "Photo", created: takenDate(data) ?? Date(), keyframes: [keyframe])
+            id: id, scene: scene, setup: setup, name: name, created: taken ?? takenDate(data) ?? Date(), keyframes: [keyframe])
         reference.photoOnly = true
         try ReferenceStore.save(reference)
         return reference
     }
 
     /// When the photo was taken, from its EXIF data.
-    private static func takenDate(_ data: Data) -> Date? {
+    static func takenDate(_ data: Data) -> Date? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
