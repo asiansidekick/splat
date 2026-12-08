@@ -2436,7 +2436,7 @@ struct CaptureStage: View {
                     try? await Task.sleep(for: .seconds(0.25))
                 }
                 if recorder.placer.addMannequin(body, head: head, fit: fit, base: nil) {
-                    showToast("Mannequin placed with the scanned head.")
+                    showToast("Mannequin ready with the scanned head")
                 } else if let error = recorder.placer.modelError {
                     showToast(error)
                     recorder.placer.modelError = nil
@@ -2451,8 +2451,8 @@ struct CaptureStage: View {
             for _ in 0..<20 where recorder.session.currentFrame == nil || !recorder.trackingNormal {
                 try? await Task.sleep(for: .seconds(0.25))
             }
+            // Phil, 2026-12-08: it waits for Place here (its button grows into the middle and back), no words needed.
             recorder.placer.add(from: [url])
-            showToast("Scan placed. Drag it where it belongs.")
         }
     }
 
@@ -3303,7 +3303,8 @@ struct ResetStage: View {
         content
             .onReceive(restorer.placer.$selectedModel) { modelPicked = $0 != nil }
             .onReceive(restorer.placer.$models.dropFirst()) { models in
-                reference.models = models
+                // A model still waiting for Place here is not in the room yet (saved once placed).
+                reference.models = models.filter { !restorer.placer.waiting.contains($0.id) }
                 save()
             }
             .onReceive(restorer.measurer.$active) { measuring = $0 }
