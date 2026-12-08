@@ -327,7 +327,8 @@ final class Recorder: NSObject, ObservableObject, ARSessionDelegate {
             reference.keyframes = self.reference?.keyframes ?? []
             if !placer.models.isEmpty {
                 try placer.copyFiles(to: ReferenceStore.folder(for: reference.id))
-                reference.models = placer.models
+                // A model still waiting for Place here is not in the room yet.
+                reference.models = placer.models.filter { !placer.waiting.contains($0.id) }
             }
             reference.measurements = measurer.measurements
             reference.torch = Torch.shared.savedLevel
