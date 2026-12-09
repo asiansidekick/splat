@@ -1,0 +1,64 @@
+      Stitch: corners 337, 315, 259
+      Stitch: photos 1 and 2: 82 matches, 69 fit, join
+      Stitch: photos 1 and 3: 31 matches, 0 fit, no
+      Stitch: photos 2 and 3: 95 matches, 85 fit, join
+      Stitch: flat fit ok, widest 64°
+      Stitch: round, lens ×1.00, error 0.89 px
+      Stitch: photos 1, 2, 3 joined round, 2040×944
+INFO  three: 1.2 s, ["1985×750 round of [0, 1, 2]"], loose []
+PASS  Three overlapping photos join into one
+INFO  three: placement error median 0.26 px, 95% 0.68 px over 572 points
+PASS  Three photos land where they belong (median under 2 px)
+PASS  Three photos: the joined picture is wider than one photo and not cropped to a strip
+      Stitch: corners 326, 293, 246, 300, 244, 292
+      Stitch: photos 1 and 2: 25 matches, 0 fit, no
+      Stitch: photos 1 and 3: 26 matches, 0 fit, no
+      Stitch: photos 1 and 4: 18 matches, 0 fit, no
+      Stitch: photos 1 and 5: 86 matches, 76 fit, join
+      Stitch: photos 1 and 6: 86 matches, 79 fit, join
+      Stitch: photos 2 and 3: 18 matches, 0 fit, no
+      Stitch: photos 2 and 4: 98 matches, 88 fit, join
+      Stitch: photos 2 and 5: 22 matches, 0 fit, no
+      Stitch: photos 2 and 6: 30 matches, 0 fit, no
+      Stitch: photos 3 and 4: 21 matches, 0 fit, no
+      Stitch: photos 3 and 5: 71 matches, 51 fit, join
+      Stitch: photos 3 and 6: 14 matches, 0 fit, no
+      Stitch: photos 4 and 5: 15 matches, 0 fit, no
+      Stitch: photos 4 and 6: 74 matches, 63 fit, join
+      Stitch: photos 5 and 6: 18 matches, 0 fit, no
+      Stitch: round, lens ×1.00, error 0.85 px
+      Stitch: photos 1, 2, 3, 4, 5, 6 joined round, 3545×952
+INFO  wide: 2.1 s, ["3432×752 round of [0, 1, 2, 3, 4, 5]"], loose []
+PASS  Six photos of a wide turn, out of order, join into one
+PASS  A wide turn is drawn round (on a cylinder), not flat
+INFO  wide: placement error median 0.28 px, 95% 0.67 px over 1307 points
+PASS  Wide turn: photos land where they belong (median under 3 px)
+PASS  Wide turn: the joined picture is a wide strip
+      Stitch: corners 221, 324, 287
+      Stitch: photos 1 and 2: 15 matches, 0 fit, no
+      Stitch: photos 1 and 3: 68 matches, 61 fit, join
+      Stitch: photos 2 and 3: 25 matches, 0 fit, no
+      Stitch: flat fit ok, widest 62°
+      Stitch: round, lens ×1.03, error 0.90 px
+      Stitch: photos 1, 3 joined round, 1499×922
+INFO  stranger: 0.9 s, ["1485×741 round of [0, 2]"], loose [1]
+PASS  A photo of somewhere else is left on its own
+      Stitch: corners 251, 317
+      Stitch: photos 1 and 2: 18 matches, 0 fit, no
+INFO  apart: 0.5 s, [], loose [0, 1]
+PASS  Photos that do not overlap are not joined
+      Stitch: corners 351, 385, 345, 357
+      Stitch: photos 1 and 2: 138 matches, 126 fit, join
+      Stitch: photos 1 and 3: 102 matches, 92 fit, join
+      Stitch: photos 1 and 4: 71 matches, 56 fit, join
+      Stitch: photos 2 and 3: 72 matches, 58 fit, join
+      Stitch: photos 2 and 4: 118 matches, 108 fit, join
+      Stitch: photos 3 and 4: 111 matches, 104 fit, join
+      Stitch: flat fit ok, widest 72°
+      Stitch: round, lens ×1.00, error 0.86 px
+      Stitch: photos 1, 2, 3, 4 joined round, 1367×1909
+INFO  grid: 1.4 s, ["1200×1728 round of [0, 1, 2, 3]"], loose []
+PASS  Four portrait photos in two rows join into one
+INFO  grid: placement error median 0.19 px, 95% 0.40 px over 1406 points
+PASS  Grid: photos land where they belong
+All stitch tests passed
