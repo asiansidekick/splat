@@ -317,8 +317,7 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         Diagnostics.log("Place here: \(layout.count) model\(layout.count == 1 ? "" : "s") waiting")
     }
 
-    /// Puts the waiting models where the camera points now, side by side, the way a new model used to land
-    /// (placementTransform: on the floor, pushed back to be seen whole). False when none is waiting.
+    /// Puts the waiting models in the middle of the camera's view now, side by side (centreInView). False when none is waiting.
     @discardableResult
     func placeWaiting() -> Bool {
         let ids = models.map(\.id).filter { waiting.contains($0) && modelNodes[$0] != nil }
@@ -331,27 +330,23 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             modelError = "Point the camera at the set first."
             return true
         }
-        let base = placementTransform(frame)
-        let spot = base.columns.3.xyz
-        let facing = Cutout.frontFacing(camera: frame.camera.transform.columns.3.xyz, position: spot)
-        var right = frame.camera.transform.columns.0.xyz
+        let camera = frame.camera.transform
+        let facing = Cutout.frontFacing(camera: camera.columns.3.xyz, position: camera.columns.3.xyz - camera.columns.2.xyz)
+        var right = camera.columns.0.xyz
         right.y = 0
         right = simd_length(right) > 0.01 ? simd_normalize(right) : SIMD3(1, 0, 0)
         for id in ids {
-            guard let node = modelNodes[id], let index = models.firstIndex(where: { $0.id == id }) else { continue }
+            guard let node = modelNodes[id] else { continue }
             let layout = waitingLayout[id] ?? (offset: 0, faces: false)
-            var transform = base
+            var transform = matrix_identity_float4x4
             if layout.faces {
                 transform.columns.0 = facing.columns.0
                 transform.columns.2 = facing.columns.2
             }
-            transform.columns.3 += SIMD4((layout.faces ? facing.columns.0.xyz : right) * layout.offset, 0)
             let scale = node.simdScale
             node.simdTransform = transform
             node.simdScale = scale
-            models[index].transform = flatten(node.simdTransform)
-            standOnSpot(id)
-            fitAfterLoading(id)
+            centreInView(id, frame: frame, sideways: (layout.faces ? facing.columns.0.xyz : right) * layout.offset)
             node.isHidden = false
             // Out of the waiting set before the change is kept, so the Reset screen saves it (Views.watching).
             waiting.remove(id)
@@ -370,6 +365,44 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         Diagnostics.log("Place here: \(ids.count) waiting model\(ids.count == 1 ? "" : "s") placed")
         return true
     }
+
+    /// Phil, 2026-12-09: "when the model is placed it is outside of the top of screen, place it in the middle of the
+    /// screen's view". The model's middle goes on the middle of the camera's view, as far ahead as it takes for all of
+    /// it to show (PlacementMath.centredDistance), moved `sideways` when several are placed together.
+    private func centreInView(_ id: UUID, frame: ARFrame, sideways: SIMD3<Float> = .zero) {
+        guard let node = modelNodes[id] else { return }
+        let camera = frame.camera.transform
+        let eye = camera.columns.3.xyz
+        let forward = simd_normalize(-camera.columns.2.xyz)
+        let k = frame.camera.intrinsics
+        let resolution = frame.camera.imageResolution
+        let size = viewportSize
+        let long = Float(max(resolution.width, resolution.height)) / 2 / k[0][0]
+        let short = Float(min(resolution.width, resolution.height)) / 2 / k[1][1]
+        let view = PlacementMath.visibleTangents(long: long, short: short, aspect: Float(size.width / max(size.height, 1)))
+        // The model's size and its middle in its own coordinates.
+        let scale = node.simdScale
+        var height: Float = 0.5, width: Float = 0.5, depth: Float = 0.5
+        var middle = SIMD3<Float>(0, 0.25, 0)
+        if let state = cutouts[id] {
+            height = state.height * scale.y
+            width = state.height * (state.aspects.max() ?? 1) * scale.x
+            depth = 0.05
+            middle = SIMD3(0, state.height / 2, 0)
+        } else if let box = boxes[id] {
+            height = (box.high.y - box.low.y) * scale.y
+            width = max((box.high.x - box.low.x) * scale.x, (box.high.z - box.low.z) * scale.z)
+            depth = min((box.high.x - box.low.x) * scale.x, (box.high.z - box.low.z) * scale.z)
+            middle = (box.low + box.high) / 2
+        }
+        let distance = PlacementMath.centredDistance(height: height, width: width, depth: depth, wide: view.wide, high: view.high)
+        let target = eye + forward * distance + sideways
+        let now = node.simdConvertPosition(middle, to: nil)
+        node.simdWorldPosition += target - now
+        if let index = models.firstIndex(where: { $0.id == id }) { models[index].transform = flatten(node.simdTransform) }
+        Diagnostics.log(String(format: "Place here: %.2f m tall, %.2f m wide, middle of the view %.2f m ahead", height, width, distance))
+    }
+
     /// Where each placed model stands in the room now, for the log of what hides it (LiveOcclusion.swift).
     /// Where each placed model stands in the room, by id.
     var modelPlaces: [UUID: SIMD3<Float>] {
@@ -668,11 +701,10 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
         guard let id = selectedModel ?? models.last?.id, let node = modelNodes[id] else { return }
         node.simdScale = SIMD3(repeating: 1)
         var spot: SIMD3<Float>
-        var live = false
         if let frame = session.currentFrame {
-            spot = placementTransform(frame).columns.3.xyz
-            spot.y -= boxes[id]?.low.y ?? 0
-            live = true
+            // Phil, 2026-12-09: in the middle of the screen's view.
+            centreInView(id, frame: frame)
+            spot = node.simdWorldPosition
         } else if let eye = self.eye {
             // Over a saved frame: two metres ahead of its camera, at the height the model already stands.
             var forward = -eye.columns.2.xyz
@@ -685,7 +717,6 @@ final class ModelPlacer: NSObject, ObservableObject, UIGestureRecognizerDelegate
             return
         }
         node.simdWorldPosition = spot
-        if live { fitAfterLoading(id) }
         cancelPin()
         pinned.remove(id)
         selectedModel = id
@@ -3044,14 +3075,14 @@ struct ModelOverlay: View {
                     .padding(6)
                     .background(.ultraThinMaterial, in: Capsule())
             }
-            else if placer.selectedModelName != nil {
+            // Phil, 2026-12-09: no words while a model waits for Place here; the button itself shows it.
+            else if placer.selectedModelName != nil, !placer.selectedWaiting {
                 // Phil, 2026-11-10: the help is a small picture of the finger's move, not a sentence, and it goes after a few seconds.
                 let cutout = placer.selectedIsCutout
                 VStack(spacing: 4) {
-                    if showsCutoutHelp || placer.selectedWaiting || placer.carrying || placer.pinStep != nil || placer.pickingInFront || placer.pickingGroup || placer.heldPoseWord != nil {
+                    if showsCutoutHelp || placer.carrying || placer.pinStep != nil || placer.pickingInFront || placer.pickingGroup || placer.heldPoseWord != nil {
                         MoveHint(job: placer.cutoutJob, carrying: placer.carrying, size: cutout ? nil : placer.sizeText, pin: placer.pinStep, cutout: cutout,
-                                 picking: placer.pickingInFront, grouping: placer.pickingGroup, held: placer.heldPoseWord,
-                                 waiting: placer.selectedWaiting)
+                                 picking: placer.pickingInFront, grouping: placer.pickingGroup, held: placer.heldPoseWord)
                             .transition(.opacity)
                     }
                 }
@@ -3334,7 +3365,9 @@ struct EdgeColumn: Layout {
 }
 
 /// Phil, 2026-12-08: a new model no longer lands by itself. "Animate the place here icon, make it enlarge into the
-/// middle of the screen then shrink back into its place." Once for each new model (ModelPlacer.placeHereCall), silent.
+/// middle of the screen then shrink back into its place." Every time a model starts waiting (ModelPlacer.placeHereCall).
+/// Phil, 2026-12-09 (1435): it never grew. It ran 0.4 s after the add, still behind the closing menu or file picker, and
+/// not at all with Reduce Motion on. Now it waits until nothing covers the camera, and always runs.
 private struct PlaceHereTool: View {
     @ObservedObject var placer: ModelPlacer
     /// The middle of the picture, in window points.
@@ -3342,27 +3375,42 @@ private struct PlaceHereTool: View {
     /// Where the button stands in the ring, in window points.
     @State private var home = CGRect.zero
     @State private var grown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         CutoutTool(word: "Place here", symbol: "scope", tint: Theme.accent) { placer.bringToView() }
             .modifier(WindowFrame { frame in if !grown { home = frame } })
-            .scaleEffect(grown ? 2.6 : 1)
+            .scaleEffect(grown ? 3 : 1)
             .offset(grown ? CGSize(width: middle.x - home.midX, height: middle.y - home.midY) : .zero)
             .zIndex(1)
             .task(id: placer.placeHereCall) { await grow() }
     }
 
+    /// Nothing (a menu, the examples, the file picker) is over the camera screen.
+    @MainActor private static var uncovered: Bool {
+        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+        return window?.rootViewController?.presentedViewController == nil
+    }
+
     private func grow() async {
         guard placer.placeHereCall > placer.placeHereShown else { return }
+        // Up to 10 s for whatever the model came from to close.
+        for _ in 0..<100 {
+            if Self.uncovered { break }
+            try? await Task.sleep(for: .seconds(0.1))
+            if Task.isCancelled { return }
+        }
+        try? await Task.sleep(for: .seconds(0.3))
+        guard !Task.isCancelled, placer.selectedWaiting, placer.placeHereCall > placer.placeHereShown else { return }
         placer.placeHereShown = placer.placeHereCall
-        // A moment for the sheet the model came from to close and the ring to settle.
-        try? await Task.sleep(for: .seconds(0.4))
-        guard !Task.isCancelled, !reduceMotion, home.width > 0, middle != .zero else { return }
-        withAnimation(.spring(duration: 0.5, bounce: 0.2)) { grown = true }
-        try? await Task.sleep(for: .seconds(1.1))
+        if home.width <= 0 || middle == .zero {
+            Diagnostics.log("Place here: button could not grow (button \(Int(home.width)) wide, middle \(Int(middle.x)),\(Int(middle.y)))")
+            return
+        }
+        Diagnostics.log("Place here: button grown into the middle")
+        withAnimation(.spring(duration: 0.6, bounce: 0.2)) { grown = true }
+        try? await Task.sleep(for: .seconds(1.3))
         // Always back in its place, even if the wait was cut short.
-        withAnimation(.easeInOut(duration: 0.45)) { grown = false }
+        withAnimation(.easeInOut(duration: 0.6)) { grown = false }
     }
 }
 
@@ -3378,11 +3426,8 @@ private struct MoveHint: View {
     var grouping = false
     /// The posing dot held now, in a few words.
     var held: String? = nil
-    /// A new model waiting for Place here.
-    var waiting = false
 
     private var parts: (arrow: String, words: String) {
-        if waiting { return ("scope", "aim where it goes · tap Place here") }
         if let held { return ("hand.draw", held) }
         if picking { return ("square.3.layers.3d.top.filled", "tap the real thing that goes in front · tap it again to take it out") }
         if grouping { return ("square.on.square", "tap others to move them together · tap again to leave out") }
@@ -3407,7 +3452,7 @@ private struct MoveHint: View {
     var body: some View {
         VStack(spacing: 2) {
             HStack(spacing: 4) {
-                Image(systemName: picking ? "hand.tap.fill" : pin == .stepAside ? "figure.walk" : pin == .done ? "pin.fill" : carrying || waiting ? "iphone.gen3" : "hand.point.up.left.fill")
+                Image(systemName: picking ? "hand.tap.fill" : pin == .stepAside ? "figure.walk" : pin == .done ? "pin.fill" : carrying ? "iphone.gen3" : "hand.point.up.left.fill")
                 Image(systemName: parts.arrow).font(.system(size: 16, weight: .bold))
             }
             .font(.system(size: 22, weight: .semibold))

@@ -81,6 +81,18 @@ enum PlacementMath {
         return top
     }
 
+    /// Phil, 2026-12-09: "when the model is placed it is outside of the top of screen, place it in the middle of the
+    /// screen's view". How far along the middle of the view a model `height` tall, `width` wide and `depth` deep goes
+    /// so all of it shows within `fill` of the screen, its middle on the middle of the screen: never nearer than
+    /// `nearestCentred`, never further than `furthestCentred`.
+    static let nearestCentred: Float = 0.8
+    static let furthestCentred: Float = 12
+    static func centredDistance(height: Float, width: Float, depth: Float, wide: Float, high: Float) -> Float {
+        guard wide > 0, high > 0 else { return nearestCentred }
+        let across = max(height / 2 / (high * fill), width / 2 / (wide * fill))
+        return min(max(across + max(depth, 0) / 2, nearestCentred), furthestCentred)
+    }
+
     /// Where a model standing at `spot` goes so it can be seen whole: pushed straight back from the phone along the
     /// floor to `distance`, never pulled nearer.
     static func pushedBack(_ spot: SIMD3<Float>, camera: SIMD3<Float>, to distance: Float) -> SIMD3<Float> {

@@ -792,6 +792,22 @@ do {
           && FileManager.default.contentsEqual(atPath: source.path, andPath: copied.path), "cut-out pictures: a picture without a cut-out is copied as it is")
 }
 
+// Place here (PlacementMath.centredDistance), Phil 2026-12-09: "place it in the middle of the screen's view".
+do {
+    let portrait = PlacementMath.visibleTangents(long: 0.64, short: 0.48, aspect: 0.46)
+    let chair = PlacementMath.centredDistance(height: 0.9, width: 0.5, depth: 0.5, wide: portrait.wide, high: portrait.high)
+    check(chair > 1 && chair < 1.6, "place here: a chair stands about a metre ahead (\(chair))")
+    // Phil's 1435 model: 4.44 m wide, 4.19 m deep, 2.99 m tall. All of it shows: half its width over the view's half-width.
+    let big = PlacementMath.centredDistance(height: 2.99, width: 4.44, depth: 4.19, wide: portrait.wide, high: portrait.high)
+    let front = big - 4.19 / 2
+    check(2.22 / front <= portrait.wide * PlacementMath.fill + 0.001 && 1.495 / front <= portrait.high * PlacementMath.fill + 0.001,
+          "place here: a 4.4 m model's front face fits the portrait view (\(big) m)")
+    let tiny = PlacementMath.centredDistance(height: 0.05, width: 0.05, depth: 0.05, wide: portrait.wide, high: portrait.high)
+    check(tiny == PlacementMath.nearestCentred, "place here: a tiny model is never nearer than 0.8 m (\(tiny))")
+    let huge = PlacementMath.centredDistance(height: 40, width: 40, depth: 40, wide: portrait.wide, high: portrait.high)
+    check(huge == PlacementMath.furthestCentred, "place here: a huge model goes no further than 12 m (\(huge))")
+}
+
 // Placing (PlacementMath), Phil 2026-11-29: "Models keep loading above me and too close, place them on the floor".
 do {
     let eye = SIMD3<Float>(0, 1.5, 0)
