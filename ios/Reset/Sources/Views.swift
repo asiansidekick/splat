@@ -290,9 +290,10 @@ struct CameraHome: View {
             let share: (() -> Void)? = photo ? { shareLastPhoto() } : nil
             AfterShutterRow(useAsOverlay: overlay, edit: edit, sketch: sketch, share: share)
                 // On its side: clear of the 3D models button in the bottom corner and of the control column.
+                // Upright: 174 = the bottom controls (CameraLayout.bottomHeight, 108) plus the lens choice above the shutter.
                 .padding(.leading, compact ? 112 : 12)
                 .padding(.trailing, 12)
-                .padding(.bottom, compact ? 20 : CameraLayout.bottomHeight + 66)
+                .padding(.bottom, compact ? 20 : 174)
                 .transition(.opacity)
                 .hiddenInScreenshots()
         }
