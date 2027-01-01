@@ -183,24 +183,7 @@ struct CameraHome: View {
                     .hiddenInScreenshots()
             }
         }
-        .overlay(alignment: .bottomLeading) {
-            // Redesign item 6 (Phil, 2027-01-01): after the shutter, Use as overlay, Edit, Sketch and Share stand
-            // together in one row by the Reference thumbnail, above the lens choice, then fade.
-            if selectedID == nil, !showingRecent, justSaved != nil || lastPhoto != nil {
-                let compact = homeVerticalSize == .compact
-                AfterShutterRow(
-                    useAsOverlay: justSaved.map { id -> () -> Void in { useAsOverlay(id, from: "the button after a snapshot") } },
-                    edit: lastPhoto == nil ? nil : { editLastPhoto() },
-                    sketch: lastPhoto == nil ? nil : { sketchLastPhoto() },
-                    share: lastPhoto == nil ? nil : { shareLastPhoto() })
-                    // On its side: clear of the 3D models button in the bottom corner and of the control column.
-                    .padding(.leading, compact ? 112 : 12)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, compact ? 20 : CameraLayout.bottomHeight + 66)
-                    .transition(.opacity)
-                    .hiddenInScreenshots()
-            }
-        }
+        .overlay(alignment: .bottomLeading) { afterShutter }
         .overlay(alignment: .bottom) {
             if showingRecent, selectedID == nil {
                 RecentStrip(references: Array(references.prefix(8)), thumbnails: thumbnails,
@@ -292,6 +275,26 @@ struct CameraHome: View {
             if let warning = InstallExpiry.warning {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { show(warning, seconds: 8) }
             }
+        }
+    }
+
+    /// Redesign item 6 (Phil, 2027-01-01): after the shutter, Use as overlay, Edit, Sketch and Share stand together in
+    /// one row by the Reference thumbnail, above the lens choice, then fade. (Apart from `body` for the compiler's sake.)
+    @ViewBuilder private var afterShutter: some View {
+        if selectedID == nil, !showingRecent, justSaved != nil || lastPhoto != nil {
+            let compact: Bool = homeVerticalSize == .compact
+            let overlay: (() -> Void)? = justSaved.map { id in { useAsOverlay(id, from: "the button after a snapshot") } }
+            let photo: Bool = lastPhoto != nil
+            let edit: (() -> Void)? = photo ? { editLastPhoto() } : nil
+            let sketch: (() -> Void)? = photo ? { sketchLastPhoto() } : nil
+            let share: (() -> Void)? = photo ? { shareLastPhoto() } : nil
+            AfterShutterRow(useAsOverlay: overlay, edit: edit, sketch: sketch, share: share)
+                // On its side: clear of the 3D models button in the bottom corner and of the control column.
+                .padding(.leading, compact ? 112 : 12)
+                .padding(.trailing, 12)
+                .padding(.bottom, compact ? 20 : CameraLayout.bottomHeight + 66)
+                .transition(.opacity)
+                .hiddenInScreenshots()
         }
     }
 
