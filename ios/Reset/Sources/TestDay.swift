@@ -16,7 +16,7 @@ struct TestItem: Identifiable {
     /// Newest first.
     static let all: [TestItem] = [
         TestItem(id: "stitch", title: "Stitch photos into one", build: 1434,
-                 steps: "Take 3 to 5 photos turning on the spot, each overlapping the last by about a third. Open the references, tap the arrow at the top, choose Stitch photos into one and pick them.",
+                 steps: "Take 3 to 5 photos turning on the spot, each overlapping the last by about a third. Open the references, tap ••• at the top, choose Stitch photos into one and pick them.",
                  expect: "One wide photo comes in with no visible joins or steps. Any photo that doesn't overlap comes in on its own.",
                  logStarts: ["Stitch photos:"]),
         TestItem(id: "placeHere", title: "Place here for new models", build: 1436,
@@ -44,7 +44,7 @@ struct TestItem: Identifiable {
                  expect: "The cut edges of the scan fade into the room instead of a hard rim.",
                  logStarts: ["Soft edge:"]),
         TestItem(id: "filmFrame", title: "Film frame", build: 1412,
-                 steps: "Tap FRAME at the top to step through the shapes. Hold it for the list. Take a snapshot.",
+                 steps: "Tap Frame to step through the shapes. Hold it for the list. Take a snapshot.",
                  expect: "Dark bars show the frame, and the snapshot is cropped to it (or whole, with Guide lines only).",
                  logStarts: ["Film frame"]),
         TestItem(id: "modelLight", title: "Each model's own light", build: 1412,

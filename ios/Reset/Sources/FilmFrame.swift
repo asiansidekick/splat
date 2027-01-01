@@ -103,8 +103,8 @@ struct FilmFrameWord: View {
     var body: some View {
         Button { TapGate.run("Film frame", step) } label: {
             // A frame drawn but not cropping says so, so nobody is surprised by the photo.
-            Text("FRAME \(aspect.word)\(aspect != .full && !crops ? " · LINES" : "") ›")
-                .font(Theme.footnote.weight(.semibold))
+            Text("Frame \(aspect.word.lowercased())\(aspect != .full && !crops ? " · lines" : "") ›")
+                .font(Theme.callout.weight(.bold))
                 .lineLimit(1)
                 .foregroundStyle(aspect == .full ? Color.white : Theme.active)
                 .shadow(color: .black.opacity(0.8), radius: 2)
@@ -152,8 +152,8 @@ struct FilmFrameWord: View {
         Diagnostics.log("Film frame: \(choice.word)")
         if choice != .full, HintStore.shouldShow("filmFrameTip") {
             HintStore.shown("filmFrameTip")
-            showToast?(crops ? "Photos are cropped to the frame. Tap FRAME for the next shape, hold it for crop on or off"
-                             : "The frame shows on the screen only. Tap FRAME for the next shape, hold it for crop on or off")
+            showToast?(crops ? "Photos are cropped to the frame. Tap Frame for the next shape, hold it for crop on or off"
+                             : "The frame shows on the screen only. Tap Frame for the next shape, hold it for crop on or off")
         }
     }
 }

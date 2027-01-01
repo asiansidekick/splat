@@ -126,35 +126,59 @@ struct TorchButton: View {
     @ObservedObject var torch = Torch.shared
     /// Shown only while the torch is lit (Reset keeps the switch itself in the ••• menu).
     var onlyWhenOn = false
+    /// The word beside or under the torch (nil: the icon alone, as in Reset's other screens).
+    var word: String? = nil
+    /// The word under the icon (right-edge column) rather than beside it (top bar).
+    var vertical = true
 
     @State private var pulse = false
 
     var body: some View {
         if torch.available, torch.on || !onlyWhenOn {
-            Image(systemName: torch.on ? "flashlight.on.fill" : "flashlight.off.fill")
-                .font(Theme.title3)
-                .foregroundStyle(torch.on || torch.hinting ? Theme.accent : Color.white)
-                // The hint: a slow glow, breathing about once a second and a half.
-                .shadow(color: Theme.accent.opacity(torch.hinting ? (pulse ? 0.95 : 0.25) : 0), radius: torch.hinting ? (pulse ? 12 : 4) : 0)
-                .scaleEffect(torch.hinting && pulse ? 1.22 : 1)
-                .animation(torch.hinting ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : .easeOut(duration: 0.3), value: pulse)
-                .onChange(of: torch.hinting) { _, now in pulse = now }
-                .overlay(alignment: .top) {
-                    if torch.hinting {
-                        VStack(spacing: 1) {
-                            Image(systemName: "arrow.up")
-                            Text("Low light: torch")
-                        }
-                        .font(Theme.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .shadow(color: .black.opacity(0.7), radius: 3)
+            let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 5))
+            layout {
+                glyph
+                // Redesign item 2 (Phil, 2027-01-01): named in plain words on the capture screen.
+                if let word {
+                    Text(word)
+                        .font(Theme.font(size: 13, weight: .semibold))
+                        .lineLimit(1)
                         .fixedSize()
-                        .offset(y: 34)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                        .foregroundStyle(torch.on ? Theme.accent : Color.white)
+                        .softShadow()
+                }
+            }
+                .overlay(alignment: word == nil ? .top : .trailing) {
+                    if torch.hinting {
+                        if word == nil {
+                            VStack(spacing: 1) {
+                                Image(systemName: "arrow.up")
+                                Text("Low light: torch")
+                            }
+                            .font(Theme.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.7), radius: 3)
+                            .fixedSize()
+                            .offset(y: 34)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                        } else {
+                            // In the right-edge column the hint stands to the left, pointing at the torch.
+                            HStack(spacing: 3) {
+                                Text("Low light: torch")
+                                Image(systemName: "arrow.right")
+                            }
+                            .font(Theme.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .softShadow()
+                            .fixedSize()
+                            .offset(x: vertical ? -66 : 0, y: vertical ? 0 : 34)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                        }
                     }
                 }
-                .frame(minWidth: 28, minHeight: 28)
+                .frame(minWidth: word != nil && vertical ? 58 : 28, minHeight: 28)
                 .contentShape(Rectangle())
                 .onTapGesture { TapGate.run("Torch") { tap() } }
                 .onLongPressGesture { TapGate.run("hold Torch") { hold() } }
@@ -163,6 +187,18 @@ struct TorchButton: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(torch.on ? "Torch off" : "Torch on")
         }
+    }
+
+    private var glyph: some View {
+        Image(systemName: torch.on ? "flashlight.on.fill" : "flashlight.off.fill")
+            .font(Theme.title3)
+            .foregroundStyle(torch.on || torch.hinting ? Theme.accent : Color.white)
+            // The hint: a slow glow, breathing about once a second and a half.
+            .shadow(color: Theme.accent.opacity(torch.hinting ? (pulse ? 0.95 : 0.25) : 0), radius: torch.hinting ? (pulse ? 12 : 4) : 0)
+            .shadow(color: .black.opacity(word == nil || torch.hinting ? 0 : 0.7), radius: 3)
+            .scaleEffect(torch.hinting && pulse ? 1.22 : 1)
+            .animation(torch.hinting ? .easeInOut(duration: 0.75).repeatForever(autoreverses: true) : .easeOut(duration: 0.3), value: pulse)
+            .onChange(of: torch.hinting) { _, now in pulse = now }
     }
 
     private func tap() {

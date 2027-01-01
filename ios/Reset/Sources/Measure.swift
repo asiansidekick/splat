@@ -2382,9 +2382,27 @@ struct Starburst: Shape {
 /// The top-bar ruler that turns measuring on and off.
 struct MeasureToggle: View {
     @ObservedObject var measurer: Measurer
+    /// Named in plain words (capture screen, redesign item 2): under the icon, or beside it when not `vertical`.
+    var word = false
+    var vertical = true
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
+        if word {
+            Button {
+                TapGate.run("Measure") { toggle() }
+            } label: {
+                ToolLabel(title: "Measure", systemImage: measurer.active ? "ruler.fill" : "ruler",
+                          vertical: vertical, on: measurer.active)
+            }
+            .accessibilityLabel(measurer.active ? "Stop measuring" : "Measure")
+            .caughtTap("Measure", enabled: enabled) { toggle() }
+        } else {
+            icon
+        }
+    }
+
+    private var icon: some View {
         Button {
             TapGate.run("Measure") { toggle() }
         } label: {

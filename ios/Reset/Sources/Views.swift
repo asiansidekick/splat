@@ -183,22 +183,22 @@ struct CameraHome: View {
                     .hiddenInScreenshots()
             }
         }
-        .overlay(alignment: .topLeading) {
-            if let id = justSaved, selectedID == nil, !showingRecent {
-                Button { TapGate.run("Use as overlay") { useAsOverlay(id, from: "the button after a snapshot") } } label: {
-                    Label("Use as overlay", systemImage: "square.on.square")
-                        .font(Theme.subheadline.bold())
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.accent, in: Capsule())
-                        .foregroundStyle(.black)
-                        .fixedSize()
-                }
-                .caughtTap("Use as overlay") { useAsOverlay(id, from: "the button after a snapshot") }
-                .padding(.leading, 16)
-                .padding(.top, 166)
-                .transition(.opacity)
-                .hiddenInScreenshots()
+        .overlay(alignment: .bottomLeading) {
+            // Redesign item 6 (Phil, 2027-01-01): after the shutter, Use as overlay, Edit, Sketch and Share stand
+            // together in one row by the Reference thumbnail, above the lens choice, then fade.
+            if selectedID == nil, !showingRecent, justSaved != nil || lastPhoto != nil {
+                let compact = homeVerticalSize == .compact
+                AfterShutterRow(
+                    useAsOverlay: justSaved.map { id -> () -> Void in { useAsOverlay(id, from: "the button after a snapshot") } },
+                    edit: lastPhoto == nil ? nil : { editLastPhoto() },
+                    sketch: lastPhoto == nil ? nil : { sketchLastPhoto() },
+                    share: lastPhoto == nil ? nil : { shareLastPhoto() })
+                    // On its side: clear of the 3D models button in the bottom corner and of the control column.
+                    .padding(.leading, compact ? 112 : 12)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, compact ? 20 : CameraLayout.bottomHeight + 66)
+                    .transition(.opacity)
+                    .hiddenInScreenshots()
             }
         }
         .overlay(alignment: .bottom) {
@@ -212,7 +212,8 @@ struct CameraHome: View {
             }
         }
         .overlay(alignment: .topTrailing) {
-            if lastPhoto != nil {
+            // The Reset screen keeps Edit, Sketch and Share at the top right; the capture screen has them in the row above.
+            if lastPhoto != nil, selectedID != nil {
                 HStack(spacing: 8) {
                     Button {
                         TapGate.run("Edit last photo") { editLastPhoto() }
@@ -888,6 +889,8 @@ struct ModePicker<Mode: Hashable>: View {
     let label: (Mode) -> String
     @Binding var selection: Mode
     var vertical = false
+    /// The capture screen's words (Photo, Walk round): a size larger, with a dot under the chosen one (redesign item 4).
+    var large = false
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
@@ -898,10 +901,15 @@ struct ModePicker<Mode: Hashable>: View {
                     TapGate.run("Mode " + label(mode)) { choose(mode) }
                 } label: {
                     Text(label(mode))
-                        .font(Theme.footnote.weight(.semibold))
+                        .font(large ? Theme.callout.weight(.bold) : Theme.footnote.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .foregroundStyle(selection == mode ? Theme.active : Color.white)
+                        .overlay(alignment: .bottom) {
+                            if large, selection == mode {
+                                Circle().fill(Theme.active).frame(width: 5, height: 5).offset(y: 7)
+                            }
+                        }
                 }
                 .caughtTap("Mode " + label(mode), enabled: enabled) { choose(mode) }
             }
@@ -968,7 +976,7 @@ struct SideButton: View {
                 Image(systemName: systemImage)
                     .font(Theme.title3)
                     .frame(width: 50, height: 50)
-                    .background(Color.white.opacity(0.15), in: Circle())
+                    .background(GlassCircle())
                     .overlay(alignment: .bottom) {
                         Text(title)
                             .font(Theme.font(size: 14, weight: .semibold))
@@ -983,8 +991,8 @@ struct SideButton: View {
                     Image(systemName: systemImage)
                         .font(Theme.title3)
                         .frame(width: 50, height: 50)
-                        .background(Color.white.opacity(0.15), in: Circle())
-                    Text(title).font(Theme.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                        .background(GlassCircle())
+                    Text(title).font(Theme.caption.bold()).lineLimit(1).minimumScaleFactor(0.7).softShadow()
                 }
                 .foregroundStyle(tint)
             }
@@ -1084,21 +1092,25 @@ struct Banner: View {
     var tint: Color = .black
     /// Hints fade away a few seconds after they change; what the person must act on stays.
     var fadesAfter: Double? = nil
+    /// Left-aligned under the slate (capture screen, phone upright) instead of centred.
+    var leading = false
     @State private var shown = true
 
     var body: some View {
+        // Redesign item 3 (Phil, 2027-01-01): hints are shadowed words with no dark box; only a coloured
+        // status (red while recording) keeps its tint behind it.
         Text(text)
-            .font(Theme.footnote.weight(.semibold))
-            .multilineTextAlignment(.center)
+            .font(Theme.subheadline.weight(.semibold))
+            .multilineTextAlignment(leading ? .leading : .center)
             .lineLimit(2)
             .minimumScaleFactor(0.8)
             .dynamicTypeSize(...DynamicTypeSize.large)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .frame(maxWidth: 440)
-            .background(tint.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
+            .background(tint == .black ? Color.clear : tint.opacity(0.28), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: 440, alignment: leading ? .leading : .center)
             .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.7), radius: 2)
+            .softShadow()
             .opacity(shown ? 1 : 0)
             .animation(.easeOut(duration: 0.4), value: shown)
             .task(id: text) {
@@ -1287,9 +1299,9 @@ struct RecentWord: View {
         Button {
             TapGate.run("Recent", toggle)
         } label: {
-            // The same type as MANUAL SCAN and AUTO SCAN (Phil, 2026-11-12).
-            Text("RECENT")
-                .font(Theme.footnote.weight(.semibold))
+            // The same type as Photo and Walk round (Phil, 2026-11-12; sentence case in the 2027-01-01 redesign).
+            Text("Recent")
+                .font(Theme.callout.weight(.bold))
                 .lineLimit(1)
                 .foregroundStyle(on ? Theme.active : Color.white)
                 .frame(minHeight: 22)
@@ -1345,6 +1357,9 @@ struct ReferenceThumbnail: View {
     @ObservedObject var thumbnails: Thumbnails
     var size: CGFloat = 50
     var selected = false
+    /// The whole slate ("Sc 12 · Shot A · Tk 3", the take circled when a take is circled) on its own line, for the
+    /// big tiles of all references (redesign item 10).
+    var fullSlate = false
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -1362,6 +1377,11 @@ struct ReferenceThumbnail: View {
                 // The take number, big enough to read at a glance (Phil, 2026-11-05), with what the photo
                 // is called and any note under it, since the photo itself is already showing (Phil, 2026-11-07).
                 VStack(alignment: .leading, spacing: 0) {
+                if fullSlate, reference.slateHasNumbers {
+                    slateLine(reference)
+                    Text(timestamp(reference.created)).font(Theme.font(size: 13, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                } else {
                 HStack(alignment: .lastTextBaseline, spacing: 3) {
                     Text(reference.number)
                         .font(Theme.font(size: max(14, size * (size >= 100 ? 0.2 : 0.32)), weight: .heavy).monospacedDigit())
@@ -1372,7 +1392,8 @@ struct ReferenceThumbnail: View {
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                ForEach(Array(reference.captionLines(count: size >= 80 ? 2 : 1).enumerated()), id: \.offset) { _, line in
+                }
+                ForEach(Array(reference.captionLines(count: fullSlate ? 1 : size >= 80 ? 2 : 1).enumerated()), id: \.offset) { _, line in
                     Text(line)
                         .font(Theme.font(size: size >= 100 ? 12 : size >= 80 ? 12 : 10, weight: .semibold))
                         .lineLimit(1)
@@ -1407,6 +1428,24 @@ struct ReferenceThumbnail: View {
         .task(id: "\(reference?.id.uuidString ?? "")-\(reference.map { Thumbnails.stamp($0) } ?? "")") {
             if let reference { await thumbnails.load(reference) }
         }
+    }
+
+    /// "Sc 12 · Shot A · Tk 3", with a mint ring round the take when one of its takes is circled.
+    private func slateLine(_ reference: Reference) -> some View {
+        var prefix = ""
+        if !reference.scene.isEmpty { prefix += "Sc \(reference.scene) · " }
+        if !reference.shot.isEmpty { prefix += "Shot \(reference.shot) · " }
+        let circled = reference.hasCircledTake
+        return HStack(spacing: 0) {
+            Text(prefix)
+            Text("Tk \(reference.setup)")
+                .padding(.horizontal, circled ? 4 : 0)
+                .overlay { if circled { Ellipse().stroke(Theme.accent, lineWidth: 2) } }
+        }
+        .font(Theme.font(size: max(14, size * 0.09), weight: .bold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
+        .padding(.vertical, 2)
     }
 
     /// When it was recorded: the time today, otherwise the date (and time on bigger tiles).
@@ -1450,6 +1489,8 @@ struct Gallery: View {
     @State private var stitching = false
     @State private var query = ""
     @ObservedObject private var search = ImageIndex.shared
+    /// The width the tiles of all references share (redesign item 10: two across on a phone, the whole slate on each).
+    @State private var gridWidth: CGFloat = 358
 
     init(
         references: [Reference], selectedID: Binding<UUID?>, thumbnails: Thumbnails,
@@ -1500,7 +1541,7 @@ struct Gallery: View {
                 if ordered.isEmpty {
                     ContentUnavailableView(
                         "No references yet", systemImage: "camera.viewfinder",
-                        description: Text("Close this and tap the shutter to save one, or import photos with the arrow at the top."))
+                        description: Text("Close this and tap the shutter to save one, or import photos from the ••• menu at the top."))
                 } else if showingGrid || searching {
                     grid
                 } else {
@@ -1511,54 +1552,28 @@ struct Gallery: View {
             // Phil, 2026-11-10: the one-at-a-time page shows as much photo as it can; search lives with all references.
             .modifier(SearchWhen(on: showingGrid || searching, text: $query))
             .task { search.refresh(ordered) }
-            .navigationTitle(showingGrid || searching ? "References" : ((shown?.slate.isEmpty == false ? shown?.slate : shown?.title) ?? ""))
+            // Redesign item 8: one at a time, the slate is printed big on the photo itself, so the bar stays empty.
+            .navigationTitle(showingGrid || searching ? "References" : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                // Redesign item 9 (Phil, 2027-01-01): words instead of unlabelled icons; Import, Stitch, Call sheet and Sync
+                // wait in the ••• menu with their names.
                 ToolbarItemGroup(placement: .primaryAction) {
                     let paging = !(showingGrid || searching) && shown != nil
-                    if !paging {
-                        Button { showingCallSheet = true } label: { Image(systemName: "doc.text.viewfinder") }
-                            .accessibilityLabel("Call sheet")
-                    }
-                    // Phil, 2026-12-06: photos can also be stitched into one as they come in.
-                    Menu {
-                        Button {
-                            stitching = false
-                            picking = true
-                        } label: { Label("Import photos", systemImage: "photo.on.rectangle") }
-                        Button {
-                            stitching = true
-                            picking = true
-                        } label: { Label("Stitch photos into one", systemImage: "pano") }
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                    }
-                    .accessibilityLabel("Import from Photos")
-                    if !paging {
-                        Button {
-                            dismiss()
-                            onSync()
-                        } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                        }
-                        .accessibilityLabel("Sync with nearby phones")
-                    }
-                    Button {
-                        withAnimation { showingGrid.toggle() }
-                    } label: {
-                        Image(systemName: showingGrid ? "photo" : "square.grid.2x2")
-                    }
-                    .accessibilityLabel(showingGrid ? "One at a time" : "All references and search")
                     if showingGrid {
                         Button(selecting ? "Done" : "Select") {
                             selecting.toggle()
                             chosen = []
                         }
                     }
-                    if let shown, !showingGrid { menu(for: shown) }
+                    Button(showingGrid ? "One by one" : "All") {
+                        withAnimation { showingGrid.toggle() }
+                    }
+                    .accessibilityLabel(showingGrid ? "One at a time" : "All references and search")
+                    menu(for: paging ? shown : nil)
                 }
             }
             .sheet(isPresented: $showingCallSheet) { CallSheetSheet().themed() }
@@ -1713,6 +1728,14 @@ struct Gallery: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { gridWidth = geometry.size.width }
+                        .onChange(of: geometry.size.width) { _, width in gridWidth = width }
+                }
+            }
             .padding()
         }
         .safeAreaInset(edge: .bottom) {
@@ -1755,7 +1778,7 @@ struct Gallery: View {
     private func section(title: String?, references: [Reference]) -> some View {
         if !references.isEmpty {
             if let title { Text(title).font(Theme.subheadline.bold()).foregroundStyle(Theme.accent) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileSize), spacing: 8), count: tileColumns), alignment: .leading, spacing: 8) {
                 ForEach(references) { reference in
                     Button {
                         Haptics.tap()
@@ -1767,7 +1790,7 @@ struct Gallery: View {
                             withAnimation { showingGrid = false }
                         }
                     } label: {
-                        ReferenceThumbnail(reference: reference, thumbnails: thumbnails, size: 100, selected: selecting ? chosen.contains(reference.id) : selectedID == reference.id)
+                        ReferenceThumbnail(reference: reference, thumbnails: thumbnails, size: tileSize, selected: selecting ? chosen.contains(reference.id) : selectedID == reference.id, fullSlate: true)
                             .overlay(alignment: .topTrailing) {
                                 if selecting {
                                     Image(systemName: chosen.contains(reference.id) ? "checkmark.circle.fill" : "circle")
@@ -1789,6 +1812,13 @@ struct Gallery: View {
                 }
             }
         }
+    }
+
+    /// Two across on a phone; more on a wide iPad, none wider than about 240 points.
+    private var tileColumns: Int { max(2, Int((gridWidth + 8) / 248)) }
+    private var tileSize: CGFloat {
+        let columns = CGFloat(tileColumns)
+        return max(100, ((gridWidth - 8 * (columns - 1)) / columns).rounded(.down))
     }
 
     /// The scenes shown as folders, newest first: ones with references, and ones a call sheet listed that have none yet.
@@ -1816,10 +1846,19 @@ struct Gallery: View {
         dismiss()
     }
 
-    private func menu(for reference: Reference) -> some View {
+    private func menu(for reference: Reference?) -> some View {
         Menu {
-            menuItems(for: reference)
+            if let reference { menuItems(for: reference) }
             Section {
+                // Phil, 2026-12-06: photos can also be stitched into one as they come in.
+                Button {
+                    stitching = false
+                    picking = true
+                } label: { Label("Import photos", systemImage: "photo.on.rectangle") }
+                Button {
+                    stitching = true
+                    picking = true
+                } label: { Label("Stitch photos into one", systemImage: "pano") }
                 Button { showingCallSheet = true } label: { Label("Call sheet", systemImage: "doc.text.viewfinder") }
                 Button { dismiss(); onSync() } label: { Label("Sync with nearby phones", systemImage: "arrow.triangle.2.circlepath") }
             }
@@ -1857,28 +1896,38 @@ struct Gallery: View {
     }
 }
 
-/// One reference, large: its first photo and what it is.
+/// One reference, large: its first photo with the slate printed big on it, and what it is underneath
+/// (redesign item 8, Phil 2027-01-01).
 struct GalleryPage: View {
     let reference: Reference
     @State private var image: UIImage?
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             Group {
                 if let image {
                     Image(uiImage: image).resizable().scaledToFit()
+                        .overlay(alignment: .bottomLeading) { slate.padding(12) }
                 } else {
                     ProgressView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Phil, 2026-11-10: one short line, so the photo gets the room. "Hold for options" is a one-off hint now.
+            // Phil, 2026-11-10: short lines, so the photo gets the room. "Hold for options" is a one-off hint now.
             Text(details)
-                .font(Theme.caption)
-                .foregroundStyle(.secondary)
+                .font(Theme.subheadline.weight(.bold))
+                .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .padding(.horizontal)
+            if !notes.isEmpty {
+                Text(notes)
+                    .font(Theme.subheadline)
+                    .foregroundStyle(Theme.fog)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .padding(.horizontal)
+            }
         }
         .contentShape(Rectangle())
         .task(id: reference.id) {
@@ -1892,16 +1941,36 @@ struct GalleryPage: View {
         }
     }
 
+    /// Scene, Shot and Take in big numbers, the take circled when one of its takes is circled.
+    @ViewBuilder private var slate: some View {
+        if reference.slateHasNumbers {
+            SlateNumbers(scene: reference.scene, shot: reference.shot, take: reference.setup,
+                         circled: reference.hasCircledTake, numberSize: 40, wordSize: 13)
+                .softShadow()
+        } else if !reference.slate.isEmpty {
+            Text(reference.slate)
+                .font(Theme.font(size: 30, weight: .heavy))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .softShadow()
+        }
+    }
+
+    /// When, how many takes, and how it was made.
     private var details: String {
         let takes = reference.takes.count == 1 ? "1 take" : "\(reference.takes.count) takes"
-        let date = reference.created.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        let time = reference.created.formatted(date: .omitted, time: .shortened)
+        let date = Calendar.current.isDateInToday(reference.created)
+            ? "Today \(time)" : "\(reference.created.formatted(.dateTime.day().month(.abbreviated))) \(time)"
         var parts = [date, takes]
         if reference.hasDepth { parts.append("LiDAR") }
         if reference.photoOnly { parts.append("Imported") }
-        if !reference.name.isEmpty { parts.insert(reference.name, at: 0) }
-        if !reference.slate.isEmpty { parts.insert(reference.slate, at: 0) }
         return parts.joined(separator: " · ")
     }
+
+    /// What it is called and its latest notes, in plain words.
+    private var notes: String { reference.captionLines(count: 3).joined(separator: " · ") }
 }
 
 /// Small upright copies of each reference's first photo, made off the main thread.
@@ -1970,8 +2039,9 @@ enum CaptureMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .snapshot: return "MANUAL SCAN"
-        case .walk: return "AUTO SCAN"
+        // Redesign item 4 (Phil, 2027-01-01), the names approved on 2026-12-02.
+        case .snapshot: return "Photo"
+        case .walk: return "Walk round"
         }
     }
 }
@@ -2041,7 +2111,8 @@ struct CaptureStage: View {
 
     private var statusBanner: some View {
         Banner(text: status, tint: recorder.capturing ? .red : .black,
-               fadesAfter: recorder.capturing || recorder.pendingSave || recorder.saving ? nil : 5)
+               fadesAfter: recorder.capturing || recorder.pendingSave || recorder.saving ? nil : 5,
+               leading: verticalSize != .compact)
             .onAppear { timeBearingsHint(recorder.trackingNormal) }
             .onChange(of: recorder.trackingNormal) { _, normal in timeBearingsHint(normal) }
     }
@@ -2051,16 +2122,48 @@ struct CaptureStage: View {
         ScreenshotMode.shared.viewing = true
     }
 
-    private func topBar(lidarWord: Bool, spacing: CGFloat, nextWord: Bool = true) -> some View {
-        HStack(spacing: spacing) {
-            TopPill(text: (nextWord ? "Next: " : "") + (slate.isEmpty ? "no slate" : slate), systemImage: "pencil") {
-                TapGate.run("Slate") { open(.nextSlate) }
+    /// The next slate: Scene, Shot and Take as big numbers (redesign item 1), or the old pill for a letter-only slate.
+    @ViewBuilder private func slateButton(nextWord: Bool) -> some View {
+        Group {
+            if setup.first?.isNumber == true {
+                SlateCard(scene: scene, shot: shot, take: setup, fresh: justSaved) {
+                    TapGate.run("Slate") { open(.nextSlate) }
+                }
+            } else {
+                TopPill(text: (nextWord ? "Next: " : "") + (slate.isEmpty ? "no slate" : slate), systemImage: "pencil") {
+                    TapGate.run("Slate") { open(.nextSlate) }
+                }
+            }
+        }
+        .disabled(recorder.capturing)
+        .caughtTap("Slate", enabled: !recorder.capturing) { open(.nextSlate) }
+        // A bump when the take number moves on, so the change is noticed.
+        .scaleEffect(justSaved ? 1.15 : 1, anchor: .leading)
+        .animation(.spring(duration: 0.35, bounce: 0.5), value: justSaved)
+    }
+
+    /// Torch, Measure, 3D scan, Hide and Help, each named (redesign item 2): a column down the right edge with the
+    /// phone upright, in the top bar with it on its side.
+    @ViewBuilder private func tools(vertical: Bool, words: Bool = true) -> some View {
+        TorchButton(word: words ? "Torch" : nil, vertical: vertical)
+        // Works while a scan or recording is going, too.
+        MeasureToggle(measurer: recorder.measurer, word: words, vertical: vertical)
+        if FreeScanner.supported {
+            EdgeTool(title: words ? "3D scan" : "", systemImage: "cube.transparent", vertical: vertical, tapName: "Scan") {
+                freeScanner.start(recorder)
             }
             .disabled(recorder.capturing)
-            .caughtTap("Slate", enabled: !recorder.capturing) { open(.nextSlate) }
-            // A bump when the take number moves on, so the change is noticed.
-            .scaleEffect(justSaved ? 1.15 : 1, anchor: .leading)
-            .animation(.spring(duration: 0.35, bounce: 0.5), value: justSaved)
+            .accessibilityLabel("3D scan")
+        }
+        EdgeTool(title: words ? "Hide" : "", systemImage: "eye.slash", vertical: vertical, tapName: "Hide controls") { startCleanView() }
+            .accessibilityLabel("Hide controls")
+        EdgeTool(title: words ? "Help" : "", systemImage: "questionmark.circle", vertical: vertical, tapName: "Help") { open(.help) }
+            .accessibilityLabel("Help")
+    }
+
+    private func topBar(lidarWord: Bool, spacing: CGFloat, nextWord: Bool = true, toolWords: Bool = true) -> some View {
+        HStack(spacing: spacing) {
+            slateButton(nextWord: nextWord)
             // Phil, 2026-11-17: on its side GUIDE was hidden behind the model tools beside the shutter; it stands up here.
             if verticalSize == .compact, mode == .walk, !recorder.capturing {
                 GuideWord(on: tileGuide) { toggleGuide() }
@@ -2083,22 +2186,8 @@ struct CaptureStage: View {
                 .opacity(0.45)
                 .accessibilityLabel("LiDAR not available")
             }
-            TorchButton()
-            // Works while a scan or recording is going, too.
-            MeasureToggle(measurer: recorder.measurer)
-            if FreeScanner.supported {
-                Button { freeScanner.start(recorder) } label: { Image(systemName: "cube.transparent").font(Theme.title3) }
-                    .disabled(recorder.capturing)
-                    .accessibilityLabel("Scan")
-            }
-            Button {
-                TapGate.run("Hide controls") { startCleanView() }
-            } label: { Image(systemName: "eye.slash").font(Theme.title3) }
-                .accessibilityLabel("Hide controls")
-                .caughtTap("Hide controls") { startCleanView() }
-            Button { TapGate.run("Help") { open(.help) } } label: { Image(systemName: "questionmark.circle").font(Theme.title3) }
-                .accessibilityLabel("Help")
-                .caughtTap("Help") { open(.help) }
+            // On its side the tools stand in the top bar with their words beside them; upright they run down the right edge.
+            if verticalSize == .compact { tools(vertical: false, words: toolWords) }
         }
         .padding(.horizontal, 12)
         .foregroundStyle(.white)
@@ -2119,13 +2208,13 @@ struct CaptureStage: View {
             if picked != 1 {
                 let name = picked == 0.5 ? "Wide (0.5×)" : picked == 3 ? "Telephoto (3×)" : "\(Int(picked))×"
                 if mode == .walk { mode = .snapshot }
-                showToast("\(name) is a plain photo lens. Unavailable: Auto scan, room map, models, measuring and the guide")
+                showToast("\(name) is a plain photo lens. Unavailable: Walk round, room map, models, measuring and the guide")
             }
         }
         .onChange(of: mode) { _, new in
             if new == .walk, lens != 1 {
                 lens = 1
-                showToast("Auto scan always uses the 1× lens")
+                showToast("Walk round always uses the 1× lens")
             }
             syncLens()
         }
@@ -2214,7 +2303,13 @@ struct CaptureStage: View {
                 VStack {
                     // Phil, 2026-11-12: on its side the instruction line goes to the bottom, out of the top row's way.
                     // Phil, 2026-11-21: the mapping line covered the top edge while working on a model; it waits until Done.
-                    if verticalSize != .compact, !editingModel { statusBanner }
+                    if verticalSize != .compact, !editingModel {
+                        // Under the slate, clear of the tools down the right edge (redesign items 2 and 3).
+                        statusBanner
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 10)
+                            .padding(.trailing, 62)
+                    }
                     Spacer()
                     TorchDial()
                     MeasureHint(measurer: recorder.measurer)
@@ -2236,10 +2331,20 @@ struct CaptureStage: View {
                     .padding(8)
                     .clearOfControls()
                     .hiddenInScreenshots()
+                if verticalSize != .compact, !editingModel {
+                    // Phone upright: the tools down the right edge, each with its word (redesign item 2). They step
+                    // aside while a model is picked, whose own tools take the edges then.
+                    VStack(spacing: 14) { tools(vertical: true) }
+                        .padding(.top, 14)
+                        .padding(.trailing, 4)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .clearOfControls()
+                        .hiddenInScreenshots()
+                }
             }
         } modes: { vertical in
             HStack(spacing: 24) {
-                ModePicker(modes: CaptureMode.allCases, label: \.label, selection: $mode, vertical: vertical)
+                ModePicker(modes: CaptureMode.allCases, label: \.label, selection: $mode, vertical: vertical, large: true)
                     .disabled(recorder.capturing)
                     .opacity(recorder.capturing ? 0.4 : 1)
                 if !vertical, let recent, !recorder.capturing { recent }
@@ -2904,71 +3009,76 @@ struct ResetStage: View {
         wipe.toggle()
     }
 
-    /// What the ••• button offers, in the order the old menu had.
+    /// What the ••• button offers, under four headings (redesign item 7, Phil 2027-01-01), each in the old menu's order.
     private var moreItems: [MoreSheet.Item] {
-        var items: [MoreSheet.Item] = []
+        var first: [MoreSheet.Item] = []
+        var here: [MoreSheet.Item] = []
+        var view: [MoreSheet.Item] = []
+        var takes: [MoreSheet.Item] = []
+        var settings: [MoreSheet.Item] = []
+        let hereName = "This reference", viewName = "View", takesName = "Takes", settingsName = "Settings and help"
         // Phil, 2026-11-19: first in the menu while testing.
-        items.append(.init(look.on ? "Storyboard look: on" : "Storyboard look: off", "paintbrush.pointed") { look.set(!look.on) })
+        first.append(.init(look.on ? "Storyboard look: on" : "Storyboard look: off", "paintbrush.pointed") { look.set(!look.on) })
         let ready = restorer.status == .ready
         if reference.photoOnly {
-            items.append(.init("Flip photo", "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+            here.append(.init("Flip photo", "arrow.left.and.right.righttriangle.left.righttriangle.right", group: hereName) {
                 photoPose.flipped.toggle()
                 photoPose.save(reference.id)
             })
             if !photoPose.isStraight {
-                items.append(.init("Put photo back", "arrow.uturn.backward") {
+                here.append(.init("Put photo back", "arrow.uturn.backward", group: hereName) {
                     photoPose = PhotoPose()
                     photoPose.save(reference.id)
                 })
             }
-            items.append(.init("Edit photo", "wand.and.stars") {
+            here.append(.init("Edit photo", "wand.and.stars", group: hereName) {
                 if let photo = restorer.startPhoto { editingPhoto = EditTarget(photo: photo, reference: reference) }
             })
             if ghostMask != nil {
-                items.append(.init("Show the whole photo", "photo") {
+                here.append(.init("Whole photo", "photo", group: hereName) {
                     GhostMask.remove(reference.id)
                     ghostMask = nil
                 })
             }
         }
-        if !restorer.paused, Torch.shared.available {
-            items.append(.init(Torch.shared.on ? "Torch off" : "Torch", "flashlight.on.fill") { Torch.shared.toggle() })
-        }
-        if !reference.photoOnly {
-            items.append(.init(restorer.lockedKeyframe == nil ? "Hold view" : "Follow the camera", "lock") { restorer.toggleLock() })
-        }
-        if restorer.usesDepth, !restorer.paused {
-            items.append(.init(restorer.showDifferences ? "Hide changes" : "Show changes", "square.2.layers.3d") { restorer.showDifferences.toggle() })
-        }
-        items.append(.init("References", "photo.on.rectangle") { open(.gallery) })
-        if !others.isEmpty { items.append(.init("Add a layer", "square.3.layers.3d") { addingLayer = true }) }
+        if !others.isEmpty { here.append(.init("Add a layer", "square.3.layers.3d", group: hereName) { addingLayer = true }) }
         if !reference.photoOnly, !ready, !restorer.placedHere {
             // Not in the recorded room: work wherever this is (Restorer.placeHere). BACKDROP and WALK do it by themselves.
-            items.append(.init("Place here", "mappin.and.ellipse") {
+            here.append(.init("Place here", "mappin.and.ellipse", group: hereName) {
                 restorer.placeHere()
                 showToast("Placed here: the set, models and notes now stand round you")
             })
         }
-        if ExploreView.offered { items.append(.init("Explore in 3D", "view.3d") { open(.explore(reference.id)) }) }
-        if !reference.photoOnly { items.append(.init("Walk through", "figure.walk") { open(.walk(reference.id)) }) }
-        items.append(.init("Frames", "rectangle.stack") { open(.review(reference.id)) })
-        items.append(.init("Storyboard", "rectangle.split.3x1") { storyboarding = true })
-        items.append(.init("Compare", "rectangle.split.2x1") { open(.compare(reference.id)) })
-        items.append(.init("Take log", "list.number") { open(.takeLog(reference.id)) })
-        items.append(.init("PDF report", "square.and.arrow.up") { open(.pdf(reference.id)) })
-        items.append(.init("Edit slate", "pencil") { open(.slate(reference.id)) })
-        items.append(.init("Sync phones", "arrow.triangle.2.circlepath") { open(.sync) })
-        items.append(.init(leftHanded ? "Left hand: on" : "Left hand: off", "hand.raised") { leftHanded.toggle() })
-        items.append(.init("Tips again", "lightbulb") {
-            HintStore.resetAll()
-            showToast("Tips will show again")
-        })
-        items.append(.init("Hide controls", "eye.slash") {
+        if !restorer.paused, Torch.shared.available {
+            view.append(.init(Torch.shared.on ? "Torch off" : "Torch", "flashlight.on.fill", group: viewName) { Torch.shared.toggle() })
+        }
+        if !reference.photoOnly {
+            view.append(.init(restorer.lockedKeyframe == nil ? "Hold view" : "Follow the camera", "lock", group: viewName) { restorer.toggleLock() })
+        }
+        if restorer.usesDepth, !restorer.paused {
+            view.append(.init(restorer.showDifferences ? "Hide changes" : "Show changes", "square.2.layers.3d", group: viewName) { restorer.showDifferences.toggle() })
+        }
+        if ExploreView.offered { view.append(.init("Explore in 3D", "view.3d", group: viewName) { open(.explore(reference.id)) }) }
+        if !reference.photoOnly { view.append(.init("Walk through", "figure.walk", group: viewName) { open(.walk(reference.id)) }) }
+        view.append(.init("Frames", "rectangle.stack", group: viewName) { open(.review(reference.id)) })
+        view.append(.init("Storyboard", "rectangle.split.3x1", group: viewName) { storyboarding = true })
+        view.append(.init("Hide controls", "eye.slash", group: viewName) {
             Diagnostics.log("Clean view started")
             ScreenshotMode.shared.viewing = true
         })
-        items.append(.init("Help", "questionmark.circle") { open(.help) })
-        return items
+        takes.append(.init("References", "photo.on.rectangle", group: takesName) { open(.gallery) })
+        takes.append(.init("Take log", "list.number", group: takesName) { open(.takeLog(reference.id)) })
+        takes.append(.init("Compare", "rectangle.split.2x1", group: takesName) { open(.compare(reference.id)) })
+        takes.append(.init("PDF report", "square.and.arrow.up", group: takesName) { open(.pdf(reference.id)) })
+        takes.append(.init("Edit slate", "pencil", group: takesName) { open(.slate(reference.id)) })
+        takes.append(.init("Sync phones", "arrow.triangle.2.circlepath", group: takesName) { open(.sync) })
+        settings.append(.init(leftHanded ? "Left hand: on" : "Left hand: off", "hand.raised", group: settingsName) { leftHanded.toggle() })
+        settings.append(.init("Tips again", "lightbulb", group: settingsName) {
+            HintStore.resetAll()
+            showToast("Tips will show again")
+        })
+        settings.append(.init("Help", "questionmark.circle", group: settingsName) { open(.help) })
+        return first + here + view + takes + settings
     }
 
     private var preview: some View {
@@ -3618,11 +3728,14 @@ struct MoreSheet: View {
         let title: String
         let icon: String
         var enabled = true
+        /// The heading it stands under (redesign item 7); items with none stand in one block as before.
+        var group = ""
         let action: () -> Void
-        init(_ title: String, _ icon: String, enabled: Bool = true, action: @escaping () -> Void) {
+        init(_ title: String, _ icon: String, enabled: Bool = true, group: String = "", action: @escaping () -> Void) {
             self.title = title
             self.icon = icon
             self.enabled = enabled
+            self.group = group
             self.action = action
         }
     }
@@ -3630,34 +3743,70 @@ struct MoreSheet: View {
     let items: [Item]
     @Environment(\.dismiss) private var dismiss
 
+    struct MenuGroup: Identifiable {
+        let name: String
+        let items: [Item]
+        var id: String { name }
+    }
+
+    /// The headings in the order they first come, each with its items.
+    private var groups: [MenuGroup] {
+        var order: [String] = []
+        var byName: [String: [Item]] = [:]
+        for item in items {
+            if byName[item.group] == nil { order.append(item.group) }
+            byName[item.group, default: []].append(item)
+        }
+        return order.map { MenuGroup(name: $0, items: byName[$0] ?? []) }
+    }
+
+    private var grouped: Bool { items.contains { !$0.group.isEmpty } }
+
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 8)], spacing: 8) {
-                ForEach(items) { item in
-                    Button {
-                        dismiss()
-                        // Let this sheet close before the next one opens.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { item.action() }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.icon).frame(width: 24)
-                            Text(item.title).lineLimit(1).minimumScaleFactor(0.8)
-                            Spacer(minLength: 0)
-                        }
-                        .font(Theme.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-                        .foregroundStyle(item.enabled ? Color.white : Color.white.opacity(0.35))
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(groups) { group in
+                    if !group.name.isEmpty {
+                        Text(group.name)
+                            .font(Theme.subheadline.weight(.bold))
+                            .foregroundStyle(Theme.fog)
+                            .padding(.horizontal, 2)
+                            .padding(.top, 8)
                     }
-                    .disabled(!item.enabled)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 6)], spacing: 6) {
+                        ForEach(group.items) { item in tile(item) }
+                    }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .presentationDetents([.medium, .large])
+        // Grouped, it opens tall so every item shows without scrolling (Phil, 2026-11-08: menus short enough not to scroll).
+        .presentationDetents(grouped ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
-        .background(Color.black.ignoresSafeArea())
+        .background(Theme.night.ignoresSafeArea())
         .preferredColorScheme(.dark)
+    }
+
+    private func tile(_ item: Item) -> some View {
+        Button {
+            dismiss()
+            // Let this sheet close before the next one opens.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { item.action() }
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.icon)
+                    .frame(width: 24)
+                    .foregroundStyle(item.enabled ? Theme.accent : Theme.accent.opacity(0.35))
+                Text(item.title).lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .font(Theme.callout.weight(.semibold))
+            .padding(.horizontal, 11)
+            .frame(minHeight: 42)
+            .background(Theme.nightRaised, in: RoundedRectangle(cornerRadius: 11))
+            .foregroundStyle(item.enabled ? Color.white : Color.white.opacity(0.35))
+        }
+        .disabled(!item.enabled)
     }
 }
