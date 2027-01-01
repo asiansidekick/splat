@@ -14,6 +14,11 @@ enum Theme {
     /// white words and from mint over any picture (Phil, 2026-11-16: more contrast).
     static let active = Color(red: 1.0, green: 0.84, blue: 0.04)
     static let accentUI = UIColor(red: 0.369, green: 0.918, blue: 0.831, alpha: 1)
+    /// Night (#0F1A1F) and the slightly raised Night for tiles on it (#17252B) (redesign, Phil 2027-01-01).
+    static let night = Color(red: 0.059, green: 0.102, blue: 0.122)
+    static let nightRaised = Color(red: 0.09, green: 0.145, blue: 0.169)
+    /// Secondary words on Night (#93A6AB).
+    static let fog = Color(red: 0.576, green: 0.651, blue: 0.671)
 
     private static func name(_ weight: Font.Weight) -> String {
         switch weight {
@@ -72,7 +77,35 @@ enum Theme {
     }
 }
 
+/// Dark glass behind a round button over the camera: it shows on bright sets as well as dark ones (redesign item 5).
+struct GlassCircle: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(.ultraThinMaterial)
+            Circle().fill(Theme.night.opacity(0.35))
+            Circle().strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+        }
+    }
+}
+
+/// Dark glass behind a word button over the camera.
+struct GlassCapsule: View {
+    var body: some View {
+        ZStack {
+            Capsule().fill(.ultraThinMaterial)
+            Capsule().fill(Theme.night.opacity(0.4))
+            Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+        }
+    }
+}
+
 extension View {
+    /// Soft shadows round words and icons over a photo, instead of a block behind them (Phil, 2026-11-08).
+    func softShadow() -> some View {
+        shadow(color: .black.opacity(0.85), radius: 1.5, x: 0, y: 1)
+            .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 0)
+    }
+
     /// The look every screen and sheet carries: the font and the mint accent. Sheets are given it again
     /// because some do not take it from the screen that opened them.
     func themed() -> some View { font(Theme.body).tint(Theme.accent) }
